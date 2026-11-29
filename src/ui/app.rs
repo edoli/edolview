@@ -411,6 +411,17 @@ impl ViewerApp {
         ctx.request_repaint();
     }
 
+    fn open_file_dialog(&mut self, ctx: &egui::Context) {
+        let supported_extensions = crate::supported_image::supported_image_extensions();
+        if let Some(path) = FileDialog::new()
+            .add_filter("Images", supported_extensions.as_slice())
+            .pick_file()
+        {
+            self.viewer.reset_view();
+            self.open_file_paths(vec![path], ctx);
+        }
+    }
+
     fn navigate_file(&mut self, forward: bool, ctx: &egui::Context) {
         if !self
             .state
@@ -1481,6 +1492,9 @@ impl ViewerApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_shortcut(&crate::res::OPEN_FILE_SC)) {
+            self.open_file_dialog(ctx);
+        }
         if !ctx.text_edit_focused() && ctx.input_mut(Self::consume_open_from_clipboard_shortcut) {
             self.open_from_clipboard(ctx);
         }
@@ -1739,16 +1753,7 @@ impl eframe::App for ViewerApp {
         }
         .show(ui);
         match toolbar_action {
-            Some(ToolbarAction::OpenFile) => {
-                let supported_extensions = crate::supported_image::supported_image_extensions();
-                if let Some(path) = FileDialog::new()
-                    .add_filter("Images", supported_extensions.as_slice())
-                    .pick_file()
-                {
-                    self.viewer.reset_view();
-                    self.open_file_paths(vec![path], &ctx);
-                }
-            }
+            Some(ToolbarAction::OpenFile) => self.open_file_dialog(&ctx),
             Some(ToolbarAction::OpenFromClipboard) => self.open_from_clipboard(&ctx),
             None => {}
         }

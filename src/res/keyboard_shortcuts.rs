@@ -9,6 +9,7 @@ pub const SELECT_NONE_SC: Ksc = Ksc::new(Modifiers::NONE, Key::Escape);
 pub const COPY_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::C);
 pub const CUT_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::X);
 pub const PASTE_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::V);
+pub const OPEN_FILE_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::O);
 pub const OPEN_FROM_CLIPBOARD_SC: Ksc = PASTE_SC;
 pub const OPEN_FROM_CLIPBOARD_LEGACY_SC: Ksc = Ksc::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::V);
 pub const COPY_SHORTCUTS: &[Ksc] = &[

@@ -238,7 +238,15 @@ fn control_button(
 
 fn open_controls(ui: &mut egui::Ui, icons: &Icons, in_menu: bool) -> Option<ToolbarAction> {
     let ctx = ui.ctx().clone();
-    let action = if control_button(ui, icons.get_open_file(&ctx), "Open", "Open image file...", None, in_menu).clicked()
+    let action = if control_button(
+        ui,
+        icons.get_open_file(&ctx),
+        "Open",
+        "Open image file...",
+        Some(crate::res::OPEN_FILE_SC),
+        in_menu,
+    )
+    .clicked()
     {
         Some(ToolbarAction::OpenFile)
     } else {
