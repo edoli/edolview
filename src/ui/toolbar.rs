@@ -42,6 +42,7 @@ impl Toolbar<'_> {
             update_available,
         } = self;
         let ctx = ui.ctx().clone();
+        let titlebar = state.titlebar;
         let mut action = None;
         #[cfg(target_os = "windows")]
         let mut regions = super::window_chrome::Regions {
@@ -50,13 +51,12 @@ impl Toolbar<'_> {
             layer: ui.layer_id(),
         };
         let panel = egui::Panel::top("top");
-        #[cfg(target_os = "windows")]
-        let panel = if state.titlebar.is_integrated {
+        let panel = if titlebar.is_integrated {
             panel
                 .show_separator_line(true)
                 .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
                     left: 8,
-                    right: 0,
+                    right: if titlebar.trailing_controls_width > 0.0 { 0 } else { 8 },
                     top: 0,
                     bottom: 0,
                 }))
@@ -65,12 +65,14 @@ impl Toolbar<'_> {
         };
         panel.show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                #[cfg(target_os = "windows")]
-                if state.titlebar.is_integrated {
-                    ui.set_min_height(crate::res::icons::WINDOW_BUTTON_SIZE.y);
+                if titlebar.is_integrated {
+                    ui.set_min_height(titlebar.row_height);
+                    if titlebar.leading_controls_width > 0.0 {
+                        ui.add_space(titlebar.leading_controls_width);
+                    }
                 }
                 let socket_address = state.socket_info.lock().unwrap().address.clone();
-                let layout = ToolbarLayout::new(ui, &socket_address, state.titlebar);
+                let layout = ToolbarLayout::new(ui, &socket_address, titlebar);
                 if layout.grouped {
                     group_menu(ui, "open_group", icons.get_open_file(&ctx), "Open Images", |ui| {
                         action = open_controls(ui, icons, true);
@@ -121,7 +123,7 @@ impl Toolbar<'_> {
                 // Right end: panel visibility toggles
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     #[cfg(target_os = "windows")]
-                    if state.titlebar.is_integrated {
+                    if titlebar.is_integrated {
                         regions.buttons = super::window_chrome::controls(ui);
                     }
                     let settings_button =
@@ -139,9 +141,13 @@ impl Toolbar<'_> {
                         let rois_icon = icons.get_rois_panel(&ctx, *show_rois);
                         ui.toggle_icon(show_rois, rois_icon, "ROIs", None, Some(crate::res::ROI_PANEL_TOGGLE));
                     }
-                    #[cfg(target_os = "windows")]
-                    if state.titlebar.is_integrated {
-                        regions.title = super::window_chrome::title(ui, state.asset.as_ref().map(|asset| asset.name()));
+                    if titlebar.is_integrated {
+                        let _title_rect =
+                            window_title(ui, state.asset.as_ref().map(|asset| asset.name()), titlebar.row_height);
+                        #[cfg(target_os = "windows")]
+                        {
+                            regions.title = _title_rect;
+                        }
                     }
                 });
             });
@@ -151,6 +157,43 @@ impl Toolbar<'_> {
         super::window_chrome::store_regions(&ctx, regions);
         action
     }
+}
+
+fn window_title(ui: &mut egui::Ui, image_name: Option<&str>, row_height: f32) -> egui::Rect {
+    let width = ui.available_width();
+    if width <= 0.0 {
+        return egui::Rect::NOTHING;
+    }
+    let native_title = ui
+        .input(|i| i.viewport().title.clone())
+        .unwrap_or_else(|| "edolview".to_owned());
+    let text = image_name.map_or_else(
+        || native_title.clone(),
+        |name| {
+            std::path::Path::new(name)
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new(name))
+                .to_string_lossy()
+                .into_owned()
+        },
+    );
+    let draggable = cfg!(target_os = "macos") && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let sense = if draggable {
+        egui::Sense::drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row_height), sense);
+    ui.place(
+        rect,
+        egui::Label::new(text).truncate().halign(egui::Align::Center).selectable(false),
+    );
+    if draggable && response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Pane, ui.is_enabled(), "Window Title"));
+    response.on_hover_text(image_name.map_or(native_title, str::to_owned));
+    rect
 }
 
 const GROUP_SEPARATOR_WIDTH: f32 = 6.0;

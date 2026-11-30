@@ -21,15 +21,19 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TitlebarState {
     pub is_integrated: bool,
+    pub row_height: f32,
+    /// Overlay width at the toolbar's left end, excluding spacing.
+    pub leading_controls_width: f32,
     /// Inline window-control width at the toolbar's right end, excluding spacing.
     pub trailing_controls_width: f32,
 }
 
 impl TitlebarState {
-    pub fn integrated(trailing_controls_width: f32) -> Self {
+    pub fn integrated(row_height: f32) -> Self {
         Self {
             is_integrated: true,
-            trailing_controls_width,
+            row_height,
+            ..Self::default()
         }
     }
 }

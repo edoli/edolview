@@ -80,34 +80,3 @@ fn window_button(ui: &mut egui::Ui, button: Button, icon: WindowControlIcon, nam
     response.on_hover_text(name);
     rect
 }
-
-pub(super) fn title(ui: &mut egui::Ui, image_name: Option<&str>) -> Rect {
-    let width = ui.available_width().max(0.0);
-    if width == 0.0 {
-        return Rect::NOTHING;
-    }
-    let native_title = ui
-        .input(|i| i.viewport().title.clone())
-        .unwrap_or_else(|| "edolview".to_owned());
-    let text = caption_title(&native_title, image_name);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, WINDOW_BUTTON_SIZE.y), Sense::hover());
-    ui.place(
-        rect,
-        egui::Label::new(text).truncate().halign(egui::Align::Center).selectable(false),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Pane, ui.is_enabled(), "Window Title"));
-    response.on_hover_text(image_name.map_or(native_title, str::to_owned));
-    rect
-}
-
-fn caption_title(native_title: &str, image_name: Option<&str>) -> String {
-    image_name.map_or_else(
-        || native_title.to_owned(),
-        |name| {
-            let filename = std::path::Path::new(name)
-                .file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new(name));
-            filename.to_string_lossy().into_owned()
-        },
-    )
-}

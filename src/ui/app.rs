@@ -382,8 +382,11 @@ impl ViewerApp {
         match super::window_chrome::NativeChrome::attach(cc) {
             Ok(chrome) => {
                 self.native_chrome = Some(chrome);
-                self.state.titlebar =
-                    crate::model::TitlebarState::integrated(crate::res::icons::WINDOW_BUTTON_SIZE.x * 3.0);
+                let button_size = crate::res::icons::WINDOW_BUTTON_SIZE;
+                self.state.titlebar = crate::model::TitlebarState {
+                    trailing_controls_width: button_size.x * 3.0,
+                    ..crate::model::TitlebarState::integrated(button_size.y)
+                };
             }
             Err(error) => {
                 eprintln!("{error}");
@@ -1742,6 +1745,10 @@ impl eframe::App for ViewerApp {
                 });
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            self.state.titlebar = super::macos_titlebar::state(frame, &ctx);
+        }
         let toolbar_action = Toolbar {
             state: &mut self.state,
             viewer: &mut self.viewer,

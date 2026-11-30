@@ -245,6 +245,15 @@ fn run() -> Result<()> {
         clipboard_shortcuts: false,
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    {
+        native_options.viewport = native_options
+            .viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_titlebar_buttons_shown(true);
+    }
     configure_wgpu(&mut native_options);
 
     if let Err(e) = eframe::run_native(
