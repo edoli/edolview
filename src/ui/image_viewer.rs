@@ -8,7 +8,10 @@ use std::{
 };
 
 use crate::model::{empty_minmax, AppState, Image, PixelType, Recti};
-use crate::res::{selection_handle_clipped_fill, PIXEL_VALUE_CHANNEL_COLORS, SELECTION_HANDLE_CLIPPED_STROKE};
+use crate::res::{
+    selection_handle_clipped_fill, PIXEL_VALUE_CHANNEL_COLORS, SELECTION_HANDLE_CLIPPED_STROKE, SELECTION_HANDLE_HOVER,
+    SELECTION_OUTLINE,
+};
 use crate::ui::component::egui_ext::UiExt;
 use crate::ui::component::{menu_button_with_shortcut, ContextValueCopy, ImageContextInfo, ViewportMinimap};
 use crate::ui::gpu::{
@@ -48,11 +51,29 @@ enum DragMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResizeHandle {
+    Corner(ResizeCorner),
+    Edge(ResizeEdge),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeCorner {
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+const CORNER_HANDLE_SIZE: f32 = 8.0;
+const CORNER_HIT_RADIUS: f32 = 8.0;
+const EDGE_HIT_RADIUS: f32 = 6.0;
 
 fn min_max_compare_epsilon(dtype: PixelType) -> f32 {
     match dtype {
@@ -73,6 +94,7 @@ pub struct ImageViewer {
     pan: egui::Vec2,
     dragging: bool,
     drag_mode: DragMode,
+    shift_at_primary_press: bool,
     copy_requested: Option<String>,
     save_dialog_requested: bool,
     save_requested: Option<(PathBuf, String)>,
@@ -96,6 +118,7 @@ impl ImageViewer {
             pan: egui::Vec2::ZERO,
             dragging: false,
             drag_mode: DragMode::None,
+            shift_at_primary_press: false,
             copy_requested: None,
             save_dialog_requested: false,
             save_requested: None,
@@ -261,15 +284,6 @@ impl ImageViewer {
                 app_state.cursor_pos = None;
             }
 
-            // Pre-compute selection rect in view space (points) for handle interactions
-            let selection_rect_view =
-                self.selection_rect_in_view(active_primary_rect, app_state.marquee_rect, pixel_per_point);
-            let secondary_selection_rect_view = split_view
-                .then(|| self.selection_rect_in_view(right_pane_rect, app_state.marquee_rect, pixel_per_point));
-            let selection_rect_primary_clipped = selection_rect_view.intersect(active_primary_rect);
-            let selection_rect_secondary_clipped =
-                secondary_selection_rect_view.map(|selection_rect_view| selection_rect_view.intersect(right_pane_rect));
-
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             let context_menu_open = self.context_menu_position.is_some();
             #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -312,25 +326,6 @@ impl ImageViewer {
                     } else {
                         app_state.cursor_pos = None;
                         app_state.cursor_on_secondary = split_view && cursor_on_secondary;
-                    }
-
-                    // If marquee exists, set resize cursor when hovering corner handles
-                    if app_state.marquee_rect.width() > 0 && app_state.marquee_rect.height() > 0 {
-                        let handle = hit_test_resize_handle_with_rects(
-                            selection_rect_view,
-                            selection_rect_primary_clipped,
-                            secondary_selection_rect_view,
-                            selection_rect_secondary_clipped,
-                            pointer_pos,
-                        )
-                        .map(|(handle, _, _)| handle);
-                        if let Some(handle) = handle {
-                            let icon = match handle {
-                                ResizeHandle::TopLeft | ResizeHandle::BottomRight => egui::CursorIcon::ResizeNwSe,
-                                ResizeHandle::TopRight | ResizeHandle::BottomLeft => egui::CursorIcon::ResizeNeSw,
-                            };
-                            ui.output_mut(|o| o.cursor_icon = icon);
-                        }
                     }
                 }
             }
@@ -445,95 +440,90 @@ impl ImageViewer {
                 self.context_menu_position = None;
             }
 
-            // Begin interactions
-            // 1) If the primary mouse button was just pressed on a handle, start resizing immediately (no drag threshold).
-            if !self.dragging && resp.hovered() && !pointer_over_minimap && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                    // If a marquee exists and a corner handle is pressed, start resizing right away
-                    let handle_under_mouse =
-                        if app_state.marquee_rect.width() > 0 && app_state.marquee_rect.height() > 0 {
-                            hit_test_resize_handle_with_rects(
-                                selection_rect_view,
-                                selection_rect_primary_clipped,
-                                secondary_selection_rect_view,
-                                selection_rect_secondary_clipped,
-                                pos,
-                            )
-                        } else {
-                            None
-                        };
+            let (shift_held, primary_press_shift) = ui.input(|input| {
+                // Keep the press modifier even if it changes before egui reports a drag.
+                let press_shift = input.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.shift),
+                    _ => None,
+                });
+                (input.modifiers.shift, press_shift)
+            });
+            if let Some(pressed_with_shift) = primary_press_shift {
+                self.shift_at_primary_press = pressed_with_shift;
+            }
 
-                    if let Some((handle, selection_rect_view, selection_rect_clipped)) = handle_under_mouse {
-                        let (start_pointer_image_pos, start_on_secondary) =
-                            self.view_to_image_coords(pos, rect, pixel_per_point, split_view);
-                        self.dragging = true;
-                        self.drag_mode = DragMode::Resizing {
-                            handle,
-                            start_rect: self.resize_start_rect(
-                                app_state.marquee_rect,
-                                handle,
-                                selection_rect_view,
-                                selection_rect_clipped,
-                                rect,
-                                pixel_per_point,
-                                split_view,
-                            ),
-                            start_pointer_image_pos,
-                            start_on_secondary,
-                        };
-                    }
+            let resize_target_at = |pointer| {
+                let on_secondary = split_view && right_pane_rect.contains(pointer);
+                let pane = if on_secondary {
+                    right_pane_rect
+                } else {
+                    active_primary_rect
+                };
+                let selection = self.selection_rect_in_view(pane, app_state.marquee_rect, pixel_per_point);
+                hit_test_resize_handles(selection, pane, pointer).map(|handle| (handle, pane, on_secondary))
+            };
+            let resize_hover = if !shift_held && resp.hovered() && !pointer_over_minimap && !context_menu_open {
+                ui.input(|i| i.pointer.hover_pos())
+                    .and_then(resize_target_at)
+                    .map(|(handle, _, on_secondary)| (handle, on_secondary))
+            } else {
+                None
+            };
+
+            // Start resizing from the primary press position before the drag threshold.
+            if !self.dragging
+                && !self.shift_at_primary_press
+                && !press_over_minimap
+                && !context_menu_open
+                && ((resp.is_pointer_button_down_on() && primary_press_shift.is_some())
+                    || resp.drag_started_by(egui::PointerButton::Primary))
+            {
+                if let Some((pos, (handle, pane, start_on_secondary))) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .and_then(|pos| resize_target_at(pos).map(|target| (pos, target)))
+                {
+                    let start_rect = match handle {
+                        ResizeHandle::Corner(corner) => {
+                            self.corner_resize_start_rect(app_state.marquee_rect, corner, pane, pixel_per_point)
+                        }
+                        ResizeHandle::Edge(_) => app_state.marquee_rect,
+                    };
+                    self.drag_mode = DragMode::Resizing {
+                        handle,
+                        start_rect,
+                        start_pointer_image_pos: self.pane_view_to_image_coords(pos, pane, pixel_per_point),
+                        start_on_secondary,
+                    };
+                    self.dragging = true;
                 }
             }
 
             if !self.dragging && resp.drag_started() && !press_over_minimap {
-                self.dragging = true;
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    // If a marquee exists and a corner handle is grabbed, start resizing
-                    let handle_under_mouse =
-                        if app_state.marquee_rect.width() > 0 && app_state.marquee_rect.height() > 0 {
-                            hit_test_resize_handle_with_rects(
-                                selection_rect_view,
-                                selection_rect_primary_clipped,
-                                secondary_selection_rect_view,
-                                selection_rect_secondary_clipped,
-                                pos,
-                            )
-                        } else {
-                            None
-                        };
-
-                    self.drag_mode =
-                        if let Some((handle, selection_rect_view, selection_rect_clipped)) = handle_under_mouse {
-                            let (start_pointer_image_pos, start_on_secondary) =
-                                self.view_to_image_coords(pos, rect, pixel_per_point, split_view);
-                            DragMode::Resizing {
-                                handle,
-                                start_rect: self.resize_start_rect(
-                                    app_state.marquee_rect,
-                                    handle,
-                                    selection_rect_view,
-                                    selection_rect_clipped,
-                                    rect,
-                                    pixel_per_point,
-                                    split_view,
-                                ),
-                                start_pointer_image_pos,
-                                start_on_secondary,
-                            }
-                        } else if ui.input(|i| i.modifiers.shift) {
-                            // Start marquee creation
-                            let (start_image_pos, start_on_secondary) =
-                                self.view_to_image_coords(pos, rect, pixel_per_point, split_view);
-                            DragMode::Marquee {
-                                start_image_pos,
-                                start_on_secondary,
-                            }
-                        } else {
-                            // Start panning
-                            DragMode::Panning {
-                                last_pixel_pos: pos * pixel_per_point,
-                            }
-                        };
+                    self.dragging = true;
+                    let draw_marquee = if resp.drag_started_by(egui::PointerButton::Primary) {
+                        self.shift_at_primary_press
+                    } else {
+                        shift_held
+                    };
+                    self.drag_mode = if draw_marquee {
+                        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                        let (start_image_pos, start_on_secondary) =
+                            self.view_to_image_coords(origin, rect, pixel_per_point, split_view);
+                        DragMode::Marquee {
+                            start_image_pos,
+                            start_on_secondary,
+                        }
+                    } else {
+                        DragMode::Panning {
+                            last_pixel_pos: pos * pixel_per_point,
+                        }
+                    };
                 }
             }
 
@@ -580,34 +570,20 @@ impl ImageViewer {
                             split_view,
                             start_on_secondary,
                         );
-                        let delta =
-                            egui::vec2(curr_img.x - start_pointer_image_pos.x, curr_img.y - start_pointer_image_pos.y);
-
-                        // Prepare moving and anchor corners in image space (f32)
-                        let mut moving = match handle {
-                            ResizeHandle::TopLeft => egui::pos2(start_rect.min.x as f32, start_rect.min.y as f32),
-                            ResizeHandle::TopRight => egui::pos2(start_rect.max.x as f32, start_rect.min.y as f32),
-                            ResizeHandle::BottomLeft => egui::pos2(start_rect.min.x as f32, start_rect.max.y as f32),
-                            ResizeHandle::BottomRight => egui::pos2(start_rect.max.x as f32, start_rect.max.y as f32),
+                        let delta = curr_img - start_pointer_image_pos;
+                        let resized = match handle {
+                            ResizeHandle::Corner(corner) => {
+                                let bounds = start_rect.to_rect();
+                                let anchor = corner.opposite().position(bounds);
+                                let moving = (corner.position(bounds) + delta)
+                                    .cond_map(ui.input(|i| i.modifiers.ctrl), |moving| {
+                                        enforce_square_from_anchor(anchor, moving)
+                                    });
+                                Recti::bound_two_pos(anchor, moving)
+                            }
+                            ResizeHandle::Edge(edge) => edge.resize(start_rect, delta),
                         };
-                        let anchor = match handle {
-                            ResizeHandle::TopLeft => egui::pos2(start_rect.max.x as f32, start_rect.max.y as f32),
-                            ResizeHandle::TopRight => egui::pos2(start_rect.min.x as f32, start_rect.max.y as f32),
-                            ResizeHandle::BottomLeft => egui::pos2(start_rect.max.x as f32, start_rect.min.y as f32),
-                            ResizeHandle::BottomRight => egui::pos2(start_rect.min.x as f32, start_rect.min.y as f32),
-                        };
-
-                        // Apply delta to moving corner
-                        moving.x += delta.x;
-                        moving.y += delta.y;
-
-                        // If Ctrl pressed, constrain to square relative to anchor
-                        let is_ctrl = ui.input(|i| i.modifiers.ctrl);
-                        if is_ctrl {
-                            moving = enforce_square_from_anchor(anchor, moving);
-                        }
-
-                        app_state.set_marquee_rect(Recti::bound_two_pos(anchor, moving));
+                        app_state.set_marquee_rect(resized);
                     }
                 }
 
@@ -618,14 +594,18 @@ impl ImageViewer {
                 }
             }
 
-            // Recalculate selection rect in view space (points) for drawing
-            let selection_rect_view =
-                self.selection_rect_in_view(active_primary_rect, app_state.marquee_rect, pixel_per_point);
-            let secondary_selection_rect_view = split_view
-                .then(|| self.selection_rect_in_view(right_pane_rect, app_state.marquee_rect, pixel_per_point));
-            let selection_rect_primary_clipped = selection_rect_view.intersect(active_primary_rect);
-            let selection_rect_secondary_clipped =
-                secondary_selection_rect_view.map(|selection_rect_view| selection_rect_view.intersect(right_pane_rect));
+            let highlighted_resize = match self.drag_mode {
+                DragMode::Resizing {
+                    handle,
+                    start_on_secondary,
+                    ..
+                } => Some((handle, start_on_secondary)),
+                DragMode::None => resize_hover,
+                _ => None,
+            };
+            if let Some((handle, _)) = highlighted_resize {
+                ui.ctx().set_cursor_icon(handle.cursor());
+            }
 
             // Queue clipboard/save export operations for the wgpu callback.
             let mut export_request: Option<PendingExportRequest> = None;
@@ -879,79 +859,17 @@ impl ImageViewer {
                     ));
                 }
 
-                // Draw marquee rectangle
-                let selection_rects =
-                    std::iter::once((selection_rect_view, selection_rect_primary_clipped, active_primary_rect)).chain(
-                        secondary_selection_rect_view.zip(selection_rect_secondary_clipped).map(
-                            |(selection_rect_view, selection_rect_clipped)| {
-                                (selection_rect_view, selection_rect_clipped, right_pane_rect)
-                            },
-                        ),
+                for (pane, on_secondary) in
+                    std::iter::once((active_primary_rect, false)).chain(split_view.then_some((right_pane_rect, true)))
+                {
+                    paint_marquee(
+                        ui.painter(),
+                        self.selection_rect_in_view(pane, app_state.marquee_rect, pixel_per_point),
+                        pane,
+                        highlighted_resize
+                            .filter(|&(_, highlighted_pane)| highlighted_pane == on_secondary)
+                            .map(|(handle, _)| handle),
                     );
-                for (selection_rect_view, selection_rect_clipped, pane_rect) in selection_rects {
-                    if selection_rect_clipped.width() <= 0.0 || selection_rect_clipped.height() <= 0.0 {
-                        continue;
-                    }
-
-                    let painter = ui.painter();
-                    let outline_stroke = egui::Stroke::new(1.0, egui::Color32::from_gray(150));
-                    if selection_rect_view.top() >= pane_rect.top() {
-                        painter.line_segment(
-                            [selection_rect_clipped.left_top(), selection_rect_clipped.right_top()],
-                            outline_stroke,
-                        );
-                    }
-                    if selection_rect_view.right() <= pane_rect.right() {
-                        painter.line_segment(
-                            [
-                                selection_rect_clipped.right_top(),
-                                selection_rect_clipped.right_bottom(),
-                            ],
-                            outline_stroke,
-                        );
-                    }
-                    if selection_rect_view.bottom() <= pane_rect.bottom() {
-                        painter.line_segment(
-                            [
-                                selection_rect_clipped.left_bottom(),
-                                selection_rect_clipped.right_bottom(),
-                            ],
-                            outline_stroke,
-                        );
-                    }
-                    if selection_rect_view.left() >= pane_rect.left() {
-                        painter.line_segment(
-                            [selection_rect_clipped.left_top(), selection_rect_clipped.left_bottom()],
-                            outline_stroke,
-                        );
-                    }
-
-                    // Draw corner handles (small squares)
-                    let handle_size = 8.0; // in points
-                    let handles = [
-                        ResizeHandle::TopLeft,
-                        ResizeHandle::TopRight,
-                        ResizeHandle::BottomLeft,
-                        ResizeHandle::BottomRight,
-                    ];
-                    for handle in handles {
-                        let c = handle_center(selection_rect_clipped, handle);
-                        let actual_corner = handle_center(selection_rect_view, handle);
-                        let is_clipped = actual_corner != c;
-                        let r = egui::Rect::from_center_size(c, egui::vec2(handle_size, handle_size));
-                        let fill = if is_clipped {
-                            selection_handle_clipped_fill()
-                        } else {
-                            egui::Color32::from_white_alpha(230)
-                        };
-                        let stroke = if is_clipped {
-                            SELECTION_HANDLE_CLIPPED_STROKE
-                        } else {
-                            egui::Color32::BLACK
-                        };
-                        painter.rect_filled(r, 0.0, fill);
-                        painter.rect_stroke(r, 0.0, (1.0, stroke), egui::StrokeKind::Outside);
-                    }
                 }
 
                 // Draw crosshair
@@ -1415,29 +1333,23 @@ impl ImageViewer {
         (self.pane_view_to_image_coords(view_pos, rect, pixel_per_point), false)
     }
 
-    #[allow(clippy::too_many_arguments)] // Viewport and clipping context are required to keep resize handles stable.
-    fn resize_start_rect(
+    fn corner_resize_start_rect(
         &self,
         start_rect: Recti,
-        handle: ResizeHandle,
-        selection_rect_view: egui::Rect,
-        selection_rect_clipped: egui::Rect,
-        rect: egui::Rect,
+        corner: ResizeCorner,
+        pane: egui::Rect,
         pixel_per_point: f32,
-        split_view: bool,
     ) -> Recti {
-        let actual_handle_pos = handle_center(selection_rect_view, handle);
-        let visible_handle_pos = handle_center(selection_rect_clipped, handle);
+        let selection = self.selection_rect_in_view(pane, start_rect, pixel_per_point);
+        let actual_handle_pos = corner.position(selection);
+        let visible_handle_pos = corner.position(selection.intersect(pane));
         if actual_handle_pos == visible_handle_pos {
             return start_rect;
         }
 
-        // If the handle is partially outside the viewport, we want to resize based on the visible position
-        // which corresponds to the clipped selection rect.
-        let visible_handle_image_pos = self
-            .view_to_image_coords(visible_handle_pos, rect, pixel_per_point, split_view)
-            .0;
-        rect_with_handle_at(start_rect, handle, visible_handle_image_pos)
+        // Resize a partially hidden corner from its displayed position.
+        let visible_handle_image_pos = self.pane_view_to_image_coords(visible_handle_pos, pane, pixel_per_point);
+        corner.rect_with_position(start_rect, visible_handle_image_pos)
     }
 
     // Fit the given image-space rectangle fully within the last known viewport.
@@ -1781,56 +1693,167 @@ fn save_rendered_image(path: &Path, width: i32, height: i32, rgba_bytes: Vec<u8>
     Ok(())
 }
 
-fn hit_test_handles(selection_rect: egui::Rect, pointer: egui::Pos2) -> Option<ResizeHandle> {
-    // Slightly larger hit area than the visual handle for easier grabbing.
-    let handle_size = 16.0; // hit area in points
-    let corners = [
-        (handle_center(selection_rect, ResizeHandle::TopLeft), ResizeHandle::TopLeft),
-        (handle_center(selection_rect, ResizeHandle::TopRight), ResizeHandle::TopRight),
-        (
-            handle_center(selection_rect, ResizeHandle::BottomLeft),
-            ResizeHandle::BottomLeft,
-        ),
-        (
-            handle_center(selection_rect, ResizeHandle::BottomRight),
-            ResizeHandle::BottomRight,
-        ),
-    ];
-
-    for (center, handle) in corners {
-        let r = egui::Rect::from_center_size(center, egui::vec2(handle_size, handle_size));
-        if r.contains(pointer) {
-            return Some(handle);
+impl ResizeHandle {
+    fn cursor(self) -> egui::CursorIcon {
+        match self {
+            Self::Corner(ResizeCorner::TopLeft | ResizeCorner::BottomRight) => egui::CursorIcon::ResizeNwSe,
+            Self::Corner(ResizeCorner::TopRight | ResizeCorner::BottomLeft) => egui::CursorIcon::ResizeNeSw,
+            Self::Edge(ResizeEdge::Top | ResizeEdge::Bottom) => egui::CursorIcon::ResizeVertical,
+            Self::Edge(ResizeEdge::Left | ResizeEdge::Right) => egui::CursorIcon::ResizeHorizontal,
         }
     }
-    None
 }
 
-fn hit_test_resize_handle_with_rects(
-    primary_selection_rect_view: egui::Rect,
-    primary_selection_rect_clipped: egui::Rect,
-    secondary_selection_rect_view: Option<egui::Rect>,
-    secondary_selection_rect_clipped: Option<egui::Rect>,
-    pointer: egui::Pos2,
-) -> Option<(ResizeHandle, egui::Rect, egui::Rect)> {
-    if let Some(handle) = hit_test_handles(primary_selection_rect_clipped, pointer) {
-        return Some((handle, primary_selection_rect_view, primary_selection_rect_clipped));
+impl ResizeCorner {
+    const ALL: [Self; 4] = [Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
+
+    fn position(self, rect: egui::Rect) -> egui::Pos2 {
+        match self {
+            Self::TopLeft => rect.left_top(),
+            Self::TopRight => rect.right_top(),
+            Self::BottomLeft => rect.left_bottom(),
+            Self::BottomRight => rect.right_bottom(),
+        }
     }
 
-    secondary_selection_rect_view.zip(secondary_selection_rect_clipped).and_then(
-        |(selection_rect_view, selection_rect_clipped)| {
-            hit_test_handles(selection_rect_clipped, pointer)
-                .map(|handle| (handle, selection_rect_view, selection_rect_clipped))
-        },
-    )
+    fn opposite(self) -> Self {
+        match self {
+            Self::TopLeft => Self::BottomRight,
+            Self::TopRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopRight,
+            Self::BottomRight => Self::TopLeft,
+        }
+    }
+
+    fn rect_with_position(self, mut rect: Recti, position: egui::Pos2) -> Recti {
+        match self {
+            Self::TopLeft => {
+                rect.min.x = position.x.floor() as i32;
+                rect.min.y = position.y.floor() as i32;
+            }
+            Self::TopRight => {
+                rect.max.x = position.x.ceil() as i32;
+                rect.min.y = position.y.floor() as i32;
+            }
+            Self::BottomLeft => {
+                rect.min.x = position.x.floor() as i32;
+                rect.max.y = position.y.ceil() as i32;
+            }
+            Self::BottomRight => {
+                rect.max.x = position.x.ceil() as i32;
+                rect.max.y = position.y.ceil() as i32;
+            }
+        }
+        rect.validate()
+    }
 }
 
-fn handle_center(selection_rect: egui::Rect, handle: ResizeHandle) -> egui::Pos2 {
-    match handle {
-        ResizeHandle::TopLeft => selection_rect.min,
-        ResizeHandle::TopRight => egui::pos2(selection_rect.max.x, selection_rect.min.y),
-        ResizeHandle::BottomLeft => egui::pos2(selection_rect.min.x, selection_rect.max.y),
-        ResizeHandle::BottomRight => selection_rect.max,
+impl ResizeEdge {
+    const ALL: [Self; 4] = [Self::Top, Self::Right, Self::Bottom, Self::Left];
+
+    fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    fn visible_segment(self, selection: egui::Rect, visible: egui::Rect) -> Option<[egui::Pos2; 2]> {
+        // Only real selection edges can be resized, including the visible part of a clipped edge.
+        match self {
+            Self::Top if selection.top() == visible.top() => Some([visible.left_top(), visible.right_top()]),
+            Self::Right if selection.right() == visible.right() => Some([visible.right_top(), visible.right_bottom()]),
+            Self::Bottom if selection.bottom() == visible.bottom() => {
+                Some([visible.left_bottom(), visible.right_bottom()])
+            }
+            Self::Left if selection.left() == visible.left() => Some([visible.left_top(), visible.left_bottom()]),
+            _ => None,
+        }
+    }
+
+    fn resize(self, mut rect: Recti, delta: egui::Vec2) -> Recti {
+        // Keep the opposite edge fixed and leave at least one image pixel between the edges.
+        match self {
+            Self::Top => rect.min.y = ((rect.min.y as f32 + delta.y).floor() as i32).min(rect.max.y - 1),
+            Self::Right => rect.max.x = ((rect.max.x as f32 + delta.x).ceil() as i32).max(rect.min.x + 1),
+            Self::Bottom => rect.max.y = ((rect.max.y as f32 + delta.y).ceil() as i32).max(rect.min.y + 1),
+            Self::Left => rect.min.x = ((rect.min.x as f32 + delta.x).floor() as i32).min(rect.max.x - 1),
+        }
+        rect
+    }
+}
+
+fn hit_test_resize_handles(selection: egui::Rect, pane: egui::Rect, pointer: egui::Pos2) -> Option<ResizeHandle> {
+    let visible = selection.intersect(pane);
+    if !visible.is_positive() || !pane.contains(pointer) {
+        return None;
+    }
+
+    // Give corners priority. If hit areas overlap, use the nearest handle.
+    let corner = ResizeCorner::ALL
+        .into_iter()
+        .filter_map(|corner| {
+            let delta = corner.position(visible) - pointer;
+            (delta.x.abs() <= CORNER_HIT_RADIUS && delta.y.abs() <= CORNER_HIT_RADIUS)
+                .then_some((corner, delta.length_sq()))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((corner, _)) = corner {
+        return Some(ResizeHandle::Corner(corner));
+    }
+
+    ResizeEdge::ALL
+        .into_iter()
+        .filter_map(|edge| {
+            let [start, end] = edge.visible_segment(selection, visible)?;
+            let segment = egui::Rect::from_two_pos(start, end);
+            let padding = if edge.is_horizontal() {
+                vec2(0.0, EDGE_HIT_RADIUS)
+            } else {
+                vec2(EDGE_HIT_RADIUS, 0.0)
+            };
+            segment
+                .expand2(padding)
+                .contains(pointer)
+                .then_some((edge, segment.distance_sq_to_pos(pointer)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(edge, _)| ResizeHandle::Edge(edge))
+}
+
+fn paint_marquee(painter: &egui::Painter, selection: egui::Rect, pane: egui::Rect, highlighted: Option<ResizeHandle>) {
+    let visible = selection.intersect(pane);
+    if !visible.is_positive() {
+        return;
+    }
+
+    let painter = painter.with_clip_rect(pane);
+    for edge in ResizeEdge::ALL {
+        let Some(segment) = edge.visible_segment(selection, visible) else {
+            continue;
+        };
+        let active = highlighted == Some(ResizeHandle::Edge(edge));
+        let stroke = if active {
+            egui::Stroke::new(2.0, SELECTION_HANDLE_HOVER)
+        } else {
+            egui::Stroke::new(1.0, SELECTION_OUTLINE)
+        };
+        painter.line_segment(segment, stroke);
+    }
+
+    for corner in ResizeCorner::ALL {
+        let center = corner.position(visible);
+        let (fill, stroke) = if center != corner.position(selection) {
+            (selection_handle_clipped_fill(), SELECTION_HANDLE_CLIPPED_STROKE)
+        } else if highlighted == Some(ResizeHandle::Corner(corner)) {
+            (SELECTION_HANDLE_HOVER, egui::Color32::BLACK)
+        } else {
+            (egui::Color32::from_white_alpha(230), egui::Color32::BLACK)
+        };
+        painter.rect(
+            egui::Rect::from_center_size(center, egui::Vec2::splat(CORNER_HANDLE_SIZE)),
+            0.0,
+            fill,
+            (1.0, stroke),
+            egui::StrokeKind::Outside,
+        );
     }
 }
 
@@ -1846,30 +1869,6 @@ fn enforce_square_from_anchor(anchor: egui::Pos2, free: egui::Pos2) -> egui::Pos
     let sx = if dx >= 0.0 { 1.0 } else { -1.0 };
     let sy = if dy >= 0.0 { 1.0 } else { -1.0 };
     egui::pos2(anchor.x + sx * side, anchor.y + sy * side)
-}
-
-fn rect_with_handle_at(rect: Recti, handle: ResizeHandle, handle_pos: egui::Pos2) -> Recti {
-    // Clip the handle position to be within the rect bounds.
-    let mut adjusted = rect;
-    match handle {
-        ResizeHandle::TopLeft => {
-            adjusted.min.x = handle_pos.x.floor() as i32;
-            adjusted.min.y = handle_pos.y.floor() as i32;
-        }
-        ResizeHandle::TopRight => {
-            adjusted.max.x = handle_pos.x.ceil() as i32;
-            adjusted.min.y = handle_pos.y.floor() as i32;
-        }
-        ResizeHandle::BottomLeft => {
-            adjusted.min.x = handle_pos.x.floor() as i32;
-            adjusted.max.y = handle_pos.y.ceil() as i32;
-        }
-        ResizeHandle::BottomRight => {
-            adjusted.max.x = handle_pos.x.ceil() as i32;
-            adjusted.max.y = handle_pos.y.ceil() as i32;
-        }
-    }
-    adjusted.validate()
 }
 
 #[cfg(test)]
