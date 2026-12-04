@@ -13,6 +13,7 @@ use std::{
 
 use super::asset_list_selection::AssetListSelection;
 use super::clipboard_input::{clipboard_action, translate_text_clipboard_shortcuts, ClipboardAction};
+use super::edit_history::{value_edit_active, Bound, EditHistory, EditValue, ProfileField};
 use super::image_loader::{ImageLoadRequest, ImageLoadResult, ImageLoader};
 use super::status_bar::StatusBar;
 use super::toolbar::{Toolbar, ToolbarAction};
@@ -170,6 +171,8 @@ pub struct ViewerApp {
     pending_navigation_path: Option<PathBuf>,
     status_bar: StatusBar,
     keyboard_focused_before_input: bool,
+    edit_history: EditHistory,
+    edit_history_images: (Option<u64>, Option<u64>),
     #[cfg(target_os = "windows")]
     native_chrome: Option<super::window_chrome::NativeChrome>,
     is_start_background_event_handlers_called: bool,
@@ -318,6 +321,8 @@ impl ViewerApp {
 
             status_bar: StatusBar::new(marquee_rect),
             keyboard_focused_before_input: false,
+            edit_history: EditHistory::default(),
+            edit_history_images: (None, None),
             #[cfg(target_os = "windows")]
             native_chrome: None,
             is_start_background_event_handlers_called: false,
@@ -673,13 +678,16 @@ impl ViewerApp {
         }
     }
 
-    fn save_view_preset(&mut self, slot: usize) {
-        let preset = crate::settings::ViewPreset {
+    fn current_view_preset(&self) -> crate::settings::ViewPreset {
+        crate::settings::ViewPreset {
             colormap_rgb: self.state.colormap_rgb.clone(),
             colormap_mono: self.state.colormap_mono.clone(),
             shader_params: self.state.shader_params.clone(),
-        };
+        }
+    }
 
+    fn save_view_preset(&mut self, slot: usize) {
+        let preset = self.current_view_preset();
         self.app_settings.set_view_preset(slot, preset);
         match self.app_settings.save() {
             Ok(()) => self.toasts.add_success(format!("Saved view preset {}", slot + 1)),
@@ -696,17 +704,117 @@ impl ViewerApp {
             return;
         };
 
-        self.state.shader_params = preset.shader_params;
+        let before = self.current_view_preset();
+        self.restore_view_preset(preset);
+        self.edit_history.record(
+            EditValue::Preset(Box::new(before)),
+            EditValue::Preset(Box::new(self.current_view_preset())),
+        );
+        ctx.request_repaint();
+        self.toasts.add_success(format!("Applied view preset {}", slot + 1));
+    }
 
+    fn restore_view_preset(&mut self, preset: crate::settings::ViewPreset) {
+        let mut shader = preset.shader_params;
+        shader.auto_minmax &= shader.scale_mode.auto_normalize_enabled();
+        for (auto, mode) in shader.auto_minmax_channels.iter_mut().zip(shader.scale_mode_channels) {
+            *auto &= mode.auto_normalize_enabled();
+        }
+        self.state.shader_params = shader;
         if self.state.colormap_rgb_list.contains(&preset.colormap_rgb) {
             self.state.colormap_rgb = preset.colormap_rgb;
         }
         if self.state.colormap_mono_list.contains(&preset.colormap_mono) {
             self.state.colormap_mono = preset.colormap_mono;
         }
+    }
 
-        ctx.request_repaint();
-        self.toasts.add_success(format!("Applied view preset {}", slot + 1));
+    fn sync_edit_history_images(&mut self) {
+        let images = (
+            self.state.asset_primary.as_ref().map(|asset| asset.image().id()),
+            self.state.asset_secondary.as_ref().map(|asset| asset.image().id()),
+        );
+        if images != self.edit_history_images {
+            self.edit_history_images = images;
+            self.edit_history = EditHistory::default();
+        }
+        self.histogram_panel
+            .sync_image(self.state.asset.as_ref().map(|asset| asset.image()), &mut self.edit_history);
+    }
+
+    fn record_marquee_edit(&mut self, before: Recti) {
+        let after = self.state.marquee_rect;
+        self.edit_history.record(EditValue::Marquee(before), EditValue::Marquee(after));
+    }
+
+    fn restore_edit(&mut self, value: EditValue) {
+        let shader = &mut self.state.shader_params;
+        match value {
+            EditValue::Marquee(rect) => {
+                self.state.set_marquee_rect(rect);
+                self.status_bar.reset_marquee_text(self.state.marquee_rect);
+            }
+            EditValue::DisplayBound(channel, bound, value) => {
+                let bound = match (channel, bound) {
+                    (Some(i), Bound::Min) => &mut shader.min_v_channels[i],
+                    (Some(i), Bound::Max) => &mut shader.max_v_channels[i],
+                    (None, Bound::Min) => &mut shader.min_v,
+                    (None, Bound::Max) => &mut shader.max_v,
+                };
+                *bound = value;
+            }
+            EditValue::DisplayRange {
+                channel,
+                bounds: [min, max],
+                auto,
+            } => {
+                let (min_v, max_v, auto_minmax) = match channel {
+                    Some(i) => (
+                        &mut shader.min_v_channels[i],
+                        &mut shader.max_v_channels[i],
+                        &mut shader.auto_minmax_channels[i],
+                    ),
+                    None => (&mut shader.min_v, &mut shader.max_v, &mut shader.auto_minmax),
+                };
+                *min_v = min;
+                *max_v = max;
+                if let Some(auto) = auto {
+                    *auto_minmax = auto;
+                }
+            }
+            EditValue::DisplayOptions { channel, mode, auto } => match channel {
+                Some(i) => {
+                    shader.scale_mode_channels[i] = mode;
+                    shader.auto_minmax_channels[i] = auto;
+                }
+                None => {
+                    shader.scale_mode = mode;
+                    shader.auto_minmax = auto;
+                }
+            },
+            EditValue::Alpha(value) => shader.use_alpha = value,
+            EditValue::PerChannel(value) => shader.use_per_channel = value,
+            EditValue::Colormap { mono, name } => {
+                let (current, available) = if mono {
+                    (&mut self.state.colormap_mono, &self.state.colormap_mono_list)
+                } else {
+                    (&mut self.state.colormap_rgb, &self.state.colormap_rgb_list)
+                };
+                if available.contains(&name) {
+                    *current = name;
+                }
+            }
+            EditValue::Profile(field, value) => {
+                let field = match field {
+                    ProfileField::Offset => &mut shader.offset,
+                    ProfileField::Exposure => &mut shader.exposure,
+                    ProfileField::Gamma => &mut shader.gamma,
+                };
+                *field = value;
+            }
+            EditValue::HistogramBound(index, value) => self.histogram_panel.set_custom_bound(index, value),
+            EditValue::Preset(preset) => self.restore_view_preset(*preset),
+        }
     }
 
     fn current_persistent_ui_state(&self) -> crate::settings::PersistentUiState {
@@ -847,7 +955,9 @@ impl ViewerApp {
         let requested_rect = roi.rect.validate();
         let clipped_rect = requested_rect.intersect(image_rect);
 
+        let before = self.state.marquee_rect;
         self.state.set_marquee_rect(requested_rect);
+        self.record_marquee_edit(before);
         self.status_bar.reset_marquee_text(self.state.marquee_rect);
         if clipped_rect.empty() {
         } else {
@@ -1503,6 +1613,32 @@ impl ViewerApp {
         if !ctx.text_edit_focused() && ctx.input_mut(Self::consume_open_from_clipboard_shortcut) {
             self.open_from_clipboard(ctx);
         }
+        if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    let egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } = event
+                    else {
+                        return true;
+                    };
+                    let matches = |shortcut: egui::KeyboardShortcut| {
+                        *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers)
+                    };
+                    let redo = matches(crate::res::REDO_SC) || matches(crate::res::REDO_ALTERNATE_SC);
+                    if redo || matches(crate::res::UNDO_SC) {
+                        if let Some(value) = self.edit_history.step(redo) {
+                            self.restore_edit(value);
+                        }
+                        return false;
+                    }
+                    true
+                });
+            });
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1541,10 +1677,12 @@ impl ViewerApp {
             }
             if i.consume_shortcut(&crate::res::SELECT_ALL_SC) {
                 if let Some(asset) = &self.state.asset {
+                    let before = self.state.marquee_rect;
                     let spec = asset.image().spec();
                     let img_rect = Recti::from_min_size(vec2i(0, 0), vec2i(spec.width, spec.height));
                     self.state.marquee_rect = img_rect;
                     self.status_bar.reset_marquee_text(img_rect);
+                    self.record_marquee_edit(before);
                 }
             }
             if !self.keyboard_focused_before_input {
@@ -1555,7 +1693,9 @@ impl ViewerApp {
                         if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers))
                 }) {
                     i.events.remove(index);
+                    let before = self.state.marquee_rect;
                     self.state.reset_marquee_rect();
+                    self.record_marquee_edit(before);
                 }
             }
             request_save |= i.consume_shortcut(&crate::res::SAVE_IMAGE_SC);
@@ -1649,6 +1789,7 @@ impl ViewerApp {
             return;
         }
 
+        self.sync_edit_history_images();
         self.handle_global_shortcuts(ctx);
         self.handle_dropped_files(ctx);
 
@@ -1783,6 +1924,7 @@ impl eframe::App for ViewerApp {
         self.show_rois_dialog(&ctx);
 
         if self.state.is_show_statusbar {
+            let before = self.state.marquee_rect;
             let active_asset = self.active_display_asset().cloned();
             self.status_bar.show(
                 ui,
@@ -1791,6 +1933,11 @@ impl eframe::App for ViewerApp {
                 self.viewer.zoom(),
                 &mut self.app_settings.ui_state.angle_display_unit,
             );
+            if self.state.marquee_rect != before {
+                self.state.validate_marquee_rect();
+                self.status_bar.reset_marquee_text(self.state.marquee_rect);
+                self.record_marquee_edit(before);
+            }
         }
 
         if self.state.is_show_sidebar {
@@ -1858,6 +2005,11 @@ impl eframe::App for ViewerApp {
                                 let colormap_combo = egui::ComboBox::from_id_salt(if is_mono { "colormap_mono" } else { "colormap_rgb" })
                                     .width(colormap_ui.available_width())
                                     .truncate();
+                                let previous_colormap = if is_mono {
+                                    self.state.colormap_mono.clone()
+                                } else {
+                                    self.state.colormap_rgb.clone()
+                                };
                                 if is_mono {
                                     self.mono_colormap_previews.show(
                                         colormap_ui,
@@ -1887,9 +2039,19 @@ impl eframe::App for ViewerApp {
                                 }
                                 .response
                                 .on_hover_text("Colormap");
+                                let colormap = if is_mono { &self.state.colormap_mono } else { &self.state.colormap_rgb };
+                                if *colormap != previous_colormap {
+                                    self.edit_history.record(
+                                        EditValue::Colormap { mono: is_mono, name: previous_colormap },
+                                        EditValue::Colormap { mono: is_mono, name: colormap.clone() },
+                                    );
+                                }
 
                                 if !is_mono {
-                                    alpha_ui.checkbox(&mut self.state.shader_params.use_alpha, "Alpha");
+                                    let alpha = &mut self.state.shader_params.use_alpha;
+                                    let before = *alpha;
+                                    alpha_ui.checkbox(alpha, "Alpha");
+                                    self.edit_history.record(EditValue::Alpha(before), EditValue::Alpha(*alpha));
                                 }
                             });
                             if open_custom_colormap {
@@ -1897,7 +2059,10 @@ impl eframe::App for ViewerApp {
                             }
 
                             ui.separator();
-                            ui.checkbox(&mut self.state.shader_params.use_per_channel, "Per-channel controls");
+                            let per_channel = &mut self.state.shader_params.use_per_channel;
+                            let before = *per_channel;
+                            ui.checkbox(per_channel, "Per-channel controls");
+                            self.edit_history.record(EditValue::PerChannel(before), EditValue::PerChannel(*per_channel));
 
                             if let Some(asset) = &self.state.asset {
                                 let image = asset.image();
@@ -1926,11 +2091,9 @@ impl eframe::App for ViewerApp {
                                                     ui,
                                                     &self.icons,
                                                     image,
-                                                    i,
-                                                    &mut self.state.shader_params.scale_mode_channels[i as usize],
-                                                    &mut self.state.shader_params.auto_minmax_channels[i as usize],
-                                                    &mut self.state.shader_params.min_v_channels[i as usize],
-                                                    &mut self.state.shader_params.max_v_channels[i as usize],
+                                                    Some(i as usize),
+                                                    &mut self.state.shader_params,
+                                                    &mut self.edit_history,
                                                 );
                                             });
                                         }
@@ -1940,11 +2103,9 @@ impl eframe::App for ViewerApp {
                                                 ui,
                                                 &self.icons,
                                                 image,
-                                                -1,
-                                                &mut self.state.shader_params.scale_mode,
-                                                &mut self.state.shader_params.auto_minmax,
-                                                &mut self.state.shader_params.min_v,
-                                                &mut self.state.shader_params.max_v,
+                                                None,
+                                                &mut self.state.shader_params,
+                                                &mut self.edit_history,
                                             );
                                         });
                                     }
@@ -1953,12 +2114,24 @@ impl eframe::App for ViewerApp {
 
                             ui.separator();
 
-                            display_profile_slider(ui, &mut self.state.shader_params.offset, -5.0, 5.0, 0.0, "Offset")
-                                .on_hover_text("Add a constant offset to the displayed values.");
-                            display_profile_slider(ui, &mut self.state.shader_params.exposure, -5.0, 5.0, 0.0, "Exposure")
-                                .on_hover_text("Adjust brightness in exposure stops.");
-                            display_profile_slider(ui, &mut self.state.shader_params.gamma, 0.1, 5.0, 1.0, "Gamma")
-                                .on_hover_text("Apply gamma correction to the display.");
+                            let shader = &mut self.state.shader_params;
+                            for (field, value, min, max, baseline, label, tooltip) in [
+                                (ProfileField::Offset, &mut shader.offset, -5.0, 5.0, 0.0, "Offset", "Add a constant offset to the displayed values."),
+                                (ProfileField::Exposure, &mut shader.exposure, -5.0, 5.0, 0.0, "Exposure", "Adjust brightness in exposure stops."),
+                                (ProfileField::Gamma, &mut shader.gamma, 0.1, 5.0, 1.0, "Gamma", "Apply gamma correction to the display."),
+                            ] {
+                                let before = EditValue::Profile(field, *value);
+                                let response = display_profile_slider(ui, value, min, max, baseline, label).on_hover_text(tooltip);
+                                let after = EditValue::Profile(field, *value);
+                                self.edit_history.observe(before, after.clone(), value_edit_active(&response));
+                                response.context_menu(|ui| {
+                                    if ui.button("Reset").clicked() {
+                                        *value = baseline as f32;
+                                        self.edit_history.record(after, EditValue::Profile(field, *value));
+                                        ui.close();
+                                    }
+                                });
+                            }
 
                             let desired_size_plot = egui::vec2(ui.available_width(), 100.0);
                             if let Some(asset) = self.active_display_asset() {
@@ -2140,7 +2313,7 @@ impl eframe::App for ViewerApp {
 
                             if self.show_histogram {
                                 if let Some(asset) = &self.state.asset {
-                                    match self.histogram_panel.show(ui, asset.image(), &mut self.show_histogram_channels) {
+                                    match self.histogram_panel.show(ui, asset.image(), &mut self.show_histogram_channels, &mut self.edit_history) {
                                         Ok(Some(export)) => self.handle_export_action(export),
                                         Ok(None) => {},
                                         Err(error) => {
@@ -2676,10 +2849,12 @@ impl eframe::App for ViewerApp {
         }
 
         self.paint_asset_drag_preview(&ctx);
+        self.sync_edit_history_images();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(0))
             .show(ui, |ui| {
+                let before = EditValue::Marquee(self.state.marquee_rect);
                 self.viewer.show_image(
                     ui,
                     frame,
@@ -2688,6 +2863,11 @@ impl eframe::App for ViewerApp {
                     self.show_statistics,
                     self.show_statistics_min_overlay_channels,
                     self.show_statistics_max_overlay_channels,
+                );
+                self.edit_history.observe(
+                    before,
+                    EditValue::Marquee(self.state.marquee_rect),
+                    self.viewer.is_marquee_interaction_active(),
                 );
 
                 if self.viewer.take_save_dialog_request() {
@@ -2758,6 +2938,8 @@ impl eframe::App for ViewerApp {
             self.viewer.request_copy(self.active_display_source_label().to_string());
             ctx.request_repaint();
         }
+
+        self.edit_history.end_frame();
 
         // Marquee change detection & callbacks (run once per frame after updates)
         let current_rect = self.state.marquee_rect;

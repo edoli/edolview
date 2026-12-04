@@ -6,6 +6,9 @@ pub const IS_MAC: bool = cfg!(target_os = "macos");
 
 pub const SELECT_ALL_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::A);
 pub const SELECT_NONE_SC: Ksc = Ksc::new(Modifiers::NONE, Key::Escape);
+pub const UNDO_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::Z);
+pub const REDO_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::Y);
+pub const REDO_ALTERNATE_SC: Ksc = Ksc::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 pub const COPY_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::C);
 pub const CUT_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::X);
 pub const PASTE_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::V);

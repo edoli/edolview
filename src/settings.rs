@@ -93,7 +93,7 @@ pub struct AppSettings {
     pub view_presets: Vec<Option<ViewPreset>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewPreset {
     pub colormap_rgb: String,
     pub colormap_mono: String,

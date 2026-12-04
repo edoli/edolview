@@ -34,7 +34,7 @@ impl ScaleMode {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShaderParams {
     pub use_alpha: bool,
     pub offset: f32,

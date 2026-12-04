@@ -9,6 +9,7 @@ use crate::res::{
     histogram_bar_colors, HISTOGRAM_GRID_STROKE, HISTOGRAM_LABEL_COLORS, HISTOGRAM_RGB_ADDITIVE_COLORS,
     NOTICE_WARNING_TEXT,
 };
+use crate::ui::edit_history::{value_edit_active, EditHistory, EditValue};
 use crate::ui::field_input::cancellable_number;
 use crate::util::series::channel_label;
 #[cfg(debug_assertions)]
@@ -39,19 +40,30 @@ pub struct HistogramPanel {
 }
 
 impl HistogramPanel {
-    pub fn show(
+    pub(in crate::ui) fn sync_image(&mut self, image: Option<&ImageData>, history: &mut EditHistory) {
+        let image_id = image.map(Image::id);
+        if self.image_id != image_id {
+            self.image_id = image_id;
+            self.custom_range = [0.0, image.map_or(0.0, |image| image.spec().dtype.alpha())];
+            // A comparison can replace the histogram's image while keeping the same input assets.
+            history.discard_histogram_edits();
+        }
+    }
+
+    pub(in crate::ui) fn set_custom_bound(&mut self, index: usize, value: f64) {
+        self.custom_range[index] = value;
+    }
+
+    pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
         image: &ImageData,
         mask: &mut [bool; 4],
+        history: &mut EditHistory,
     ) -> color_eyre::Result<Option<ExportAction>> {
         let spec = image.spec();
         let scale = spec.dtype.alpha();
         let standard_range_label = format!("Standard range (0-{scale:.0})");
-        if self.image_id != Some(image.id()) {
-            self.image_id = Some(image.id());
-            self.custom_range = [0.0, scale];
-        }
         ui.horizontal(|ui| {
             ui.label("Range");
             egui::ComboBox::from_id_salt("histogram_range")
@@ -71,11 +83,17 @@ impl HistogramPanel {
         if self.mode == RangeMode::Custom {
             ui.horizontal(|ui| {
                 for (i, label) in ["Min", "Max"].into_iter().enumerate() {
+                    let before = EditValue::HistogramBound(i, self.custom_range[i]);
                     ui.label(label);
-                    cancellable_number(&mut self.custom_range[i], |value| {
+                    let response = cancellable_number(&mut self.custom_range[i], |value| {
                         ui.add(egui::DragValue::new(value).speed(scale / 1000.0).max_decimals(6))
                     })
                     .on_hover_text(format!("Histogram {label} in source pixel values"));
+                    history.observe(
+                        before,
+                        EditValue::HistogramBound(i, self.custom_range[i]),
+                        value_edit_active(&response),
+                    );
                 }
             });
         }

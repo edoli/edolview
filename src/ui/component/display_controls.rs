@@ -9,8 +9,9 @@ use crate::{
             egui_ext::{Size, UiExt},
             CustomSlider,
         },
+        edit_history::{value_edit_active, Bound, EditHistory, EditValue},
         field_input::cancellable_number,
-        gpu::ScaleMode,
+        gpu::{ScaleMode, ShaderParams},
     },
     util::expression::parse_number_expression,
 };
@@ -33,23 +34,30 @@ fn scale_mode_icon<'a>(icons: &'a Icons, ctx: &'a egui::Context, scale_mode: Sca
     }
 }
 
-#[allow(clippy::too_many_arguments)] // These controls are edited together by the caller.
-pub fn display_controls_ui(
+pub(in crate::ui) fn display_controls_ui(
     ui: &mut egui::Ui,
     icons: &Icons,
     image: &ImageData,
-    channel: i32,
-    scale_mode: &mut ScaleMode,
-    auto_minmax: &mut bool,
-    min_v: &mut f32,
-    max_v: &mut f32,
+    channel: Option<usize>,
+    shader: &mut ShaderParams,
+    history: &mut EditHistory,
 ) {
+    let (scale_mode, auto_minmax, min_v, max_v) = match channel {
+        Some(i) => (
+            &mut shader.scale_mode_channels[i],
+            &mut shader.auto_minmax_channels[i],
+            &mut shader.min_v_channels[i],
+            &mut shader.max_v_channels[i],
+        ),
+        None => (
+            &mut shader.scale_mode,
+            &mut shader.auto_minmax,
+            &mut shader.min_v,
+            &mut shader.max_v,
+        ),
+    };
     let ctx = ui.ctx().clone();
-    let normalize_enabled = scale_mode.auto_normalize_enabled();
-    if !normalize_enabled && *auto_minmax {
-        *auto_minmax = false;
-    }
-    let locked = *auto_minmax && normalize_enabled;
+    let options = |mode, auto| EditValue::DisplayOptions { channel, mode, auto };
 
     ui.menu_image_button(scale_mode_icon(icons, &ctx, *scale_mode), |ui| {
         for mode in [ScaleMode::Linear, ScaleMode::Absolute, ScaleMode::Inverse] {
@@ -61,13 +69,18 @@ pub fn display_controls_ui(
                 .on_hover_text(scale_mode_name(mode))
                 .clicked()
             {
+                let before = options(*scale_mode, *auto_minmax);
                 *scale_mode = mode;
+                *auto_minmax &= mode.auto_normalize_enabled();
+                history.record(before, options(*scale_mode, *auto_minmax));
                 ui.close();
             }
         }
     })
     .response
     .on_hover_text(format!("Pixel value display mode: {}", scale_mode_name(*scale_mode)));
+    let normalize_enabled = scale_mode.auto_normalize_enabled();
+    let locked = *auto_minmax && normalize_enabled;
 
     ui.separator();
 
@@ -78,21 +91,21 @@ pub fn display_controls_ui(
     let mut tmp_max = *max_v;
 
     if locked {
-        if channel == -1 {
+        if let Some(channel) = channel {
+            if scale_mode == &ScaleMode::Absolute {
+                tmp_min = image.minmax().min_abs(channel);
+                tmp_max = image.minmax().max_abs(channel);
+            } else {
+                tmp_min = image.minmax().min(channel);
+                tmp_max = image.minmax().max(channel);
+            }
+        } else {
             if scale_mode == &ScaleMode::Absolute {
                 tmp_min = image.minmax().total_min_abs();
                 tmp_max = image.minmax().total_max_abs();
             } else {
                 tmp_min = image.minmax().total_min();
                 tmp_max = image.minmax().total_max();
-            }
-        } else {
-            if scale_mode == &ScaleMode::Absolute {
-                tmp_min = image.minmax().min_abs(channel as usize);
-                tmp_max = image.minmax().max_abs(channel as usize);
-            } else {
-                tmp_min = image.minmax().min(channel as usize);
-                tmp_max = image.minmax().max(channel as usize);
             }
         }
     }
@@ -108,13 +121,17 @@ pub fn display_controls_ui(
         |columns| {
             // Min control
             columns[0].add_enabled_ui(!locked, |ui| {
-                cancellable_number(switch!(locked => &mut tmp_min, &mut *min_v), |value| {
+                let before = EditValue::DisplayBound(channel, Bound::Min, *min_v);
+                let response = cancellable_number(switch!(locked => &mut tmp_min, &mut *min_v), |value| {
                     ui.add(egui::DragValue::new(value).speed(0.01).custom_parser(parse_number_expression))
                 })
-                .on_hover_text("Min value")
-                .context_menu(|ui| {
+                .on_hover_text("Min value");
+                let after = EditValue::DisplayBound(channel, Bound::Min, *min_v);
+                history.observe(before, after.clone(), value_edit_active(&response));
+                response.context_menu(|ui| {
                     if ui.button("Reset").clicked() {
                         *min_v = 0.0;
+                        history.record(after, EditValue::DisplayBound(channel, Bound::Min, *min_v));
                         ui.close();
                     }
                 });
@@ -126,18 +143,35 @@ pub fn display_controls_ui(
                 .inner
                 .clicked()
             {
+                let before = EditValue::DisplayRange {
+                    channel,
+                    bounds: [*min_v, *max_v],
+                    auto: None,
+                };
                 std::mem::swap(min_v, max_v);
+                history.record(
+                    before,
+                    EditValue::DisplayRange {
+                        channel,
+                        bounds: [*min_v, *max_v],
+                        auto: None,
+                    },
+                );
             }
 
             // Max control
             columns[2].add_enabled_ui(!locked, |ui| {
-                cancellable_number(switch!(locked => &mut tmp_max, &mut *max_v), |value| {
+                let before = EditValue::DisplayBound(channel, Bound::Max, *max_v);
+                let response = cancellable_number(switch!(locked => &mut tmp_max, &mut *max_v), |value| {
                     ui.add(egui::DragValue::new(value).speed(0.01).custom_parser(parse_number_expression))
                 })
-                .on_hover_text("Max value")
-                .context_menu(|ui| {
+                .on_hover_text("Max value");
+                let after = EditValue::DisplayBound(channel, Bound::Max, *max_v);
+                history.observe(before, after.clone(), value_edit_active(&response));
+                response.context_menu(|ui| {
                     if ui.button("Reset").clicked() {
                         *max_v = 1.0;
+                        history.record(after, EditValue::DisplayBound(channel, Bound::Max, *max_v));
                         ui.close();
                     }
                 });
@@ -150,14 +184,29 @@ pub fn display_controls_ui(
                 "Auto min/max disabled for Inverse/Log modes"
             };
             columns[4].add_enabled_ui(normalize_enabled, |ui| {
+                let before = options(*scale_mode, *auto_minmax);
                 let response =
                     ui.toggle_icon(auto_minmax, icons.get_normalize(&ctx), "Auto Min/Max", Some(auto_tip), None);
+                history.record(before, options(*scale_mode, *auto_minmax));
                 if locked {
                     response.context_menu(|ui| {
                         if ui.button("Set current values as manual").clicked() {
+                            let before = EditValue::DisplayRange {
+                                channel,
+                                bounds: [*min_v, *max_v],
+                                auto: Some(*auto_minmax),
+                            };
                             *min_v = tmp_min;
                             *max_v = tmp_max;
                             *auto_minmax = false;
+                            history.record(
+                                before,
+                                EditValue::DisplayRange {
+                                    channel,
+                                    bounds: [*min_v, *max_v],
+                                    auto: Some(false),
+                                },
+                            );
                             ui.close();
                         }
                     });
@@ -189,7 +238,7 @@ pub fn display_profile_slider(
     // Keep the fields aligned and fit the full row inside the sidebar at any font scale.
     let reserved_width = value_width + label_width + 2.0 * ui.spacing().item_spacing.x;
     ui.spacing_mut().slider_width = (ui.available_width() - reserved_width).max(0.0);
-    let response = cancellable_number(value, |value| {
+    cancellable_number(value, |value| {
         ui.add(
             CustomSlider::new(value, min..=max)
                 .value_width(value_width)
@@ -203,12 +252,5 @@ pub fn display_profile_slider(
                 .trailing_color_pos(Color32::from_hex("#4EADE4").unwrap())
                 .trailing_color_neg(Color32::from_hex("#FF6B6B").unwrap()),
         )
-    });
-    response.context_menu(|ui| {
-        if ui.button("Reset").clicked() {
-            *value = baseline as f32;
-            ui.close();
-        }
-    });
-    response
+    })
 }
