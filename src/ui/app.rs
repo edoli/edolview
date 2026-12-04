@@ -71,6 +71,41 @@ struct PendingImageSaveDialog {
     rx: mpsc::Receiver<Option<(PathBuf, String)>>,
 }
 
+#[derive(Default)]
+struct MarqueeEscapeFilter {
+    marquee_active: bool,
+    ignore_until_release: bool,
+}
+
+impl egui::plugin::Plugin for MarqueeEscapeFilter {
+    fn debug_name(&self) -> &'static str {
+        "MarqueeEscapeFilter"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        // egui processes Escape as a drag cancellation before the app's shortcuts run.
+        input.events.retain(|event| match event {
+            egui::Event::Key { key, pressed, .. } if *key == crate::res::SELECT_NONE_SC.logical_key => {
+                if *pressed {
+                    self.ignore_until_release |= self.marquee_active;
+                    !self.ignore_until_release
+                } else {
+                    self.ignore_until_release = false;
+                    true
+                }
+            }
+            egui::Event::WindowFocused(false) => {
+                self.ignore_until_release = false;
+                true
+            }
+            _ => true,
+        });
+    }
+}
+
 fn statistics_value_text(ui: &egui::Ui, value: f64, width: f32) -> String {
     if !value.is_finite() {
         return "N/A".to_owned();
@@ -1846,6 +1881,10 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            ctx.plugin_or_default::<MarqueeEscapeFilter>().lock().marquee_active =
+                self.viewer.is_marquee_interaction_active();
+        }
         // egui clears focus on Escape before the global shortcut handler runs.
         self.keyboard_focused_before_input = ctx.egui_wants_keyboard_input();
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
