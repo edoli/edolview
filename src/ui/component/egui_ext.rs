@@ -2,6 +2,7 @@ use eframe::egui::{self, Color32, ComboBox, Image, InnerResponse, Label, Rangef,
 
 use crate::model::PixelType;
 use crate::res::TEXT_EDIT_PARSE_FAILED_FLASH;
+use crate::ui::field_input::cancelled_edit;
 use crate::util::color::ColorDisplay;
 
 use super::ShortcutTooltipExt;
@@ -222,6 +223,11 @@ impl UiExt for Ui {
         value: &mut T,
     ) -> Response {
         let resp = egui::TextEdit::singleline(display_value).ui(self);
+        if cancelled_edit(&resp) {
+            *display_value = value.to_string();
+            self.ctx().request_repaint();
+            return resp;
+        }
 
         // Track whether parsing failed this frame (trigger a short visual flash)
         let mut parse_failed = false;

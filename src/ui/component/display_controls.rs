@@ -9,6 +9,7 @@ use crate::{
             egui_ext::{Size, UiExt},
             CustomSlider,
         },
+        field_input::cancellable_number,
         gpu::ScaleMode,
     },
     util::expression::parse_number_expression,
@@ -107,11 +108,9 @@ pub fn display_controls_ui(
         |columns| {
             // Min control
             columns[0].add_enabled_ui(!locked, |ui| {
-                ui.add(
-                    egui::DragValue::new(switch!(locked => &mut tmp_min, min_v))
-                        .speed(0.01)
-                        .custom_parser(parse_number_expression),
-                )
+                cancellable_number(switch!(locked => &mut tmp_min, &mut *min_v), |value| {
+                    ui.add(egui::DragValue::new(value).speed(0.01).custom_parser(parse_number_expression))
+                })
                 .on_hover_text("Min value")
                 .context_menu(|ui| {
                     if ui.button("Reset").clicked() {
@@ -132,11 +131,9 @@ pub fn display_controls_ui(
 
             // Max control
             columns[2].add_enabled_ui(!locked, |ui| {
-                ui.add(
-                    egui::DragValue::new(switch!(locked => &mut tmp_max, max_v))
-                        .speed(0.01)
-                        .custom_parser(parse_number_expression),
-                )
+                cancellable_number(switch!(locked => &mut tmp_max, &mut *max_v), |value| {
+                    ui.add(egui::DragValue::new(value).speed(0.01).custom_parser(parse_number_expression))
+                })
                 .on_hover_text("Max value")
                 .context_menu(|ui| {
                     if ui.button("Reset").clicked() {
@@ -192,19 +189,21 @@ pub fn display_profile_slider(
     // Keep the fields aligned and fit the full row inside the sidebar at any font scale.
     let reserved_width = value_width + label_width + 2.0 * ui.spacing().item_spacing.x;
     ui.spacing_mut().slider_width = (ui.available_width() - reserved_width).max(0.0);
-    let response = ui.add(
-        CustomSlider::new(value, min..=max)
-            .value_width(value_width)
-            .text(text)
-            .step_by(0.01)
-            .move_by(0.1)
-            .smart_aim(false)
-            .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 })
-            .trailing_fill(true)
-            .trailing_start(baseline)
-            .trailing_color_pos(Color32::from_hex("#4EADE4").unwrap())
-            .trailing_color_neg(Color32::from_hex("#FF6B6B").unwrap()),
-    );
+    let response = cancellable_number(value, |value| {
+        ui.add(
+            CustomSlider::new(value, min..=max)
+                .value_width(value_width)
+                .text(text)
+                .step_by(0.01)
+                .move_by(0.1)
+                .smart_aim(false)
+                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 })
+                .trailing_fill(true)
+                .trailing_start(baseline)
+                .trailing_color_pos(Color32::from_hex("#4EADE4").unwrap())
+                .trailing_color_neg(Color32::from_hex("#FF6B6B").unwrap()),
+        )
+    });
     response.context_menu(|ui| {
         if ui.button("Reset").clicked() {
             *value = baseline as f32;

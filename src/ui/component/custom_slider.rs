@@ -1038,7 +1038,7 @@ impl CustomSlider<'_> {
             let handle_shape = self.handle_shape.unwrap_or_else(|| ui.style().visuals.handle_shape);
             let position_range = self.position_range(&response.rect, &handle_shape);
             let value_response = self.value_ui(ui, position_range);
-            if value_response.gained_focus() || value_response.has_focus() || value_response.lost_focus() {
+            if value_response.ctx.memory(|memory| memory.has_focus(value_response.id)) || value_response.lost_focus() {
                 // Use the [`DragValue`] id as the id of the whole widget,
                 // so that the focus events work as expected.
                 response = value_response.union(response);

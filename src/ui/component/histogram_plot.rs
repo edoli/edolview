@@ -9,6 +9,7 @@ use crate::res::{
     histogram_bar_colors, HISTOGRAM_GRID_STROKE, HISTOGRAM_LABEL_COLORS, HISTOGRAM_RGB_ADDITIVE_COLORS,
     NOTICE_WARNING_TEXT,
 };
+use crate::ui::field_input::cancellable_number;
 use crate::util::series::channel_label;
 #[cfg(debug_assertions)]
 use crate::util::timer::ScopedTimer;
@@ -71,11 +72,9 @@ impl HistogramPanel {
             ui.horizontal(|ui| {
                 for (i, label) in ["Min", "Max"].into_iter().enumerate() {
                     ui.label(label);
-                    ui.add(
-                        egui::DragValue::new(&mut self.custom_range[i])
-                            .speed(scale / 1000.0)
-                            .max_decimals(6),
-                    )
+                    cancellable_number(&mut self.custom_range[i], |value| {
+                        ui.add(egui::DragValue::new(value).speed(scale / 1000.0).max_decimals(6))
+                    })
                     .on_hover_text(format!("Histogram {label} in source pixel values"));
                 }
             });

@@ -1,4 +1,51 @@
-use eframe::egui::{Event, ImeEvent, RawInput};
+use eframe::egui::{self, emath::Numeric, Event, ImeEvent, RawInput, Response};
+
+#[derive(Clone, Copy, Default)]
+struct NumberEdit {
+    original: f64,
+    preview: f64,
+}
+
+pub(super) fn cancelled_edit(response: &Response) -> bool {
+    response.ctx.memory(|memory| memory.had_focus_last_frame(response.id))
+        && response.ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, Event::Key { key, pressed: true, modifiers, .. }
+                    if *key == crate::res::SELECT_NONE_SC.logical_key && !modifiers.any())
+            })
+        })
+}
+
+pub(super) fn cancellable_number<T: Numeric>(value: &mut T, show: impl FnOnce(&mut T) -> Response) -> Response {
+    let before = value.to_f64();
+    let mut response = show(value);
+    let ctx = response.ctx.clone();
+    let id = response.id.with("number_edit");
+    let editing =
+        ctx.memory(|memory| memory.has_focus(response.id)) && egui::TextEdit::load_state(&ctx, response.id).is_some();
+
+    if editing {
+        let gained_focus = response.gained_focus();
+        ctx.data_mut(|data| {
+            let edit = data.get_temp_mut_or_insert_with(id, || NumberEdit {
+                original: before,
+                preview: before,
+            });
+            // Start from the current value if outside code changed it during the edit.
+            if gained_focus || edit.preview != before {
+                edit.original = before;
+            }
+            edit.preview = value.to_f64();
+        });
+    } else if let Some(edit) = ctx.data_mut(|data| data.remove_temp::<NumberEdit>(id)) {
+        if edit.preview == before && cancelled_edit(&response) && value.to_f64() != edit.original {
+            *value = T::from_f64(edit.original);
+            response.mark_changed();
+            ctx.request_repaint();
+        }
+    }
+    response
+}
 
 fn allowed_character(character: char) -> bool {
     character.is_ascii_alphanumeric()
@@ -143,17 +190,20 @@ mod tests {
         let mut edit = |events, request_focus| {
             let mut input = RawInput {
                 events,
+                focused: false,
                 ..Default::default()
             };
             filter_field_input(&mut input);
             let mut output = ctx.run_ui(input, |ui| {
-                let response = ui.add(
-                    eframe::egui::DragValue::new(&mut value)
-                        .custom_parser(crate::util::expression::parse_number_expression),
-                );
-                if request_focus {
-                    response.request_focus();
-                }
+                cancellable_number(&mut value, |value| {
+                    let response = ui.add(
+                        egui::DragValue::new(value).custom_parser(crate::util::expression::parse_number_expression),
+                    );
+                    if request_focus {
+                        response.request_focus();
+                    }
+                    response
+                });
             });
             output.textures_delta.clear();
             value
@@ -188,6 +238,19 @@ mod tests {
         assert!(
             (edited_value - 2.0 * std::f64::consts::PI).abs() < 1e-12,
             "edited value: {edited_value}"
+        );
+        assert_eq!(
+            edit(
+                vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                false
+            ),
+            12.0,
         );
     }
 }

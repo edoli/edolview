@@ -169,6 +169,7 @@ pub struct ViewerApp {
     image_loader: ImageLoader,
     pending_navigation_path: Option<PathBuf>,
     status_bar: StatusBar,
+    keyboard_focused_before_input: bool,
     #[cfg(target_os = "windows")]
     native_chrome: Option<super::window_chrome::NativeChrome>,
     is_start_background_event_handlers_called: bool,
@@ -316,6 +317,7 @@ impl ViewerApp {
             pending_navigation_path: None,
 
             status_bar: StatusBar::new(marquee_rect),
+            keyboard_focused_before_input: false,
             #[cfg(target_os = "windows")]
             native_chrome: None,
             is_start_background_event_handlers_called: false,
@@ -1545,8 +1547,16 @@ impl ViewerApp {
                     self.status_bar.reset_marquee_text(img_rect);
                 }
             }
-            if i.consume_shortcut(&crate::res::SELECT_NONE_SC) {
-                self.state.reset_marquee_rect();
+            if !self.keyboard_focused_before_input {
+                let shortcut = crate::res::SELECT_NONE_SC;
+                // A held Escape must not deselect after its first press dismisses an editor.
+                if let Some(index) = i.events.iter().position(|event| {
+                    matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                        if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers))
+                }) {
+                    i.events.remove(index);
+                    self.state.reset_marquee_rect();
+                }
             }
             request_save |= i.consume_shortcut(&crate::res::SAVE_IMAGE_SC);
             toggle_roi_panel |= i.consume_shortcut(&crate::res::ROI_PANEL_TOGGLE);
@@ -1695,6 +1705,8 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // egui clears focus on Escape before the global shortcut handler runs.
+        self.keyboard_focused_before_input = ctx.egui_wants_keyboard_input();
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         if self.viewer.ocr_text_has_focus(ctx) {
             // OCR results are free-form Unicode text; numeric expression fields
