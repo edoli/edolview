@@ -57,14 +57,22 @@ impl HistogramPanel {
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        image: &ImageData,
+        image: Option<&ImageData>,
         mask: &mut [bool; 4],
         history: &mut EditHistory,
     ) -> color_eyre::Result<Option<ExportAction>> {
-        let spec = image.spec();
-        let scale = spec.dtype.alpha();
-        let standard_range_label = format!("Standard range (0-{scale:.0})");
+        let dtype = image.map_or(PixelType::U8, |image| image.spec().dtype);
+        let channels = image.map_or(0, |image| image.spec().channels);
+        let scale = dtype.alpha();
+        let standard_range_label = if image.is_some() {
+            format!("Standard range (0-{scale:.0})")
+        } else {
+            "Standard range".to_owned()
+        };
         ui.horizontal(|ui| {
+            if image.is_none() {
+                ui.disable();
+            }
             ui.label("Range");
             egui::ComboBox::from_id_salt("histogram_range")
                 .selected_text(match self.mode {
@@ -82,6 +90,9 @@ impl HistogramPanel {
         });
         if self.mode == RangeMode::Custom {
             ui.horizontal(|ui| {
+                if image.is_none() {
+                    ui.disable();
+                }
                 for (i, label) in ["Min", "Max"].into_iter().enumerate() {
                     let before = EditValue::HistogramBound(i, self.custom_range[i]);
                     ui.label(label);
@@ -98,56 +109,57 @@ impl HistogramPanel {
             });
         }
         let range = match self.mode {
-            RangeMode::Unit => HistogramRange::Unit,
-            RangeMode::Data => HistogramRange::Data,
+            RangeMode::Unit => Some(HistogramRange::Unit),
+            RangeMode::Data => Some(HistogramRange::Data),
             RangeMode::Custom => {
-                let bounds = self.custom_range.map(|v| (v / scale) as f32);
-                if !bounds.iter().all(|v| v.is_finite()) || bounds[0] >= bounds[1] {
-                    ui.colored_label(NOTICE_WARNING_TEXT, "Min must be finite and smaller than Max.");
-                    return Ok(None);
-                }
-                HistogramRange::Custom(bounds)
+                let [low, high] = self.custom_range.map(|v| (v / scale) as f32);
+                (low.is_finite() && high.is_finite() && low < high).then_some(HistogramRange::Custom([low, high]))
             }
         };
-        let histogram = self.worker.request(image, range, ui.ctx())?;
-        let action = if let Some(histogram) = &histogram {
-            let mono_mask = [true];
-            let visible_mask: &[bool] = if spec.channels == 1 { &mono_mask } else { mask };
-            ui.push_id(image.id(), |ui| {
-                draw_histogram(
-                    ui,
-                    Vec2::new(ui.available_width(), 130.0),
-                    histogram,
-                    visible_mask,
-                    spec.dtype,
-                    &mut self.mesh_cache,
-                )
-            })
-            .inner
+
+        let request = image.zip(range);
+        let result = request.map_or(Ok(None), |(image, range)| self.worker.request(image, range, ui.ctx()));
+        let histogram = result.as_ref().ok().and_then(Option::as_ref);
+        let mono_mask = [true];
+        let visible_mask: &[bool] = if channels == 1 {
+            &mono_mask
         } else {
-            self.mesh_cache = HistogramMeshCache::default();
-            ui.horizontal(|ui| {
-                if self.worker.failed(image, range) {
-                    ui.label("Histogram unavailable.");
-                } else {
-                    ui.spinner();
-                    ui.label("Computing histogram…");
-                }
-            });
-            None
+            &mask[..channels as usize]
         };
+        let action = ui
+            .push_id(image.map(Image::id), |ui| {
+                let plot = match (request, histogram) {
+                    (None, _) if image.is_none() => Err(("No data to display.", ui.visuals().text_color())),
+                    (None, _) => Err(("Min must be finite and smaller than Max.", NOTICE_WARNING_TEXT)),
+                    (Some((image, range)), None) if result.is_err() || self.worker.failed(image, range) => {
+                        Err(("Histogram unavailable.", ui.visuals().text_color()))
+                    }
+                    (_, None) => Err(("Computing histogram…", ui.visuals().text_color())),
+                    (_, Some(_)) if !visible_mask.contains(&true) => {
+                        Err(("Select a channel to display.", ui.visuals().text_color()))
+                    }
+                    (_, Some(histogram)) if histogram.bins.is_empty() => {
+                        Err(("No data to display.", ui.visuals().text_color()))
+                    }
+                    (_, Some(histogram)) => Ok(histogram),
+                };
+                draw_histogram(ui, plot, visible_mask, dtype, &mut self.mesh_cache)
+            })
+            .inner;
+
         ui.horizontal(|ui| {
-            if spec.channels > 1 {
-                channel_toggle_ui(ui, mask, spec.channels as usize);
+            if channels > 1 {
+                channel_toggle_ui(ui, mask, channels as usize);
             }
-            if let Some(histogram) = &histogram {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(histogram.is_some(), |ui| {
                     ui.menu_button("Details", |ui| {
+                        let Some(histogram) = histogram else { return };
                         ui.strong("Excluded pixels");
                         ui.separator();
                         let mut shown = false;
                         for (i, counts) in histogram.excluded.iter().enumerate() {
-                            if spec.channels > 1 && !mask.get(i).copied().unwrap_or(false) {
+                            if channels > 1 && !mask.get(i).copied().unwrap_or(false) {
                                 continue;
                             }
                             if shown {
@@ -168,9 +180,9 @@ impl HistogramPanel {
                         ui.small(format!("% of all {} pixels per channel", histogram.pixels));
                     });
                 });
-            }
+            });
         });
-        Ok(action)
+        result.map(|_| action)
     }
 }
 
@@ -331,8 +343,7 @@ impl HistogramMeshCache {
 
 fn draw_histogram(
     ui: &mut egui::Ui,
-    desired_size: Vec2,
-    histogram: &Arc<Histogram>,
+    plot: Result<&Arc<Histogram>, (&str, Color32)>,
     mask: &[bool],
     dtype: PixelType,
     mesh_cache: &mut HistogramMeshCache,
@@ -340,51 +351,46 @@ fn draw_histogram(
     #[cfg(debug_assertions)]
     let _timer = ScopedTimer::new("ui.histogram_plot.draw");
 
-    let series = &histogram.bins;
-    if series.is_empty() || mask.iter().all(|&m| !m) {
-        *mesh_cache = HistogramMeshCache::default();
-        ui.allocate_ui_with_layout(
-            desired_size,
-            egui::Layout::centered_and_justified(eframe::egui::Direction::LeftToRight),
-            |ui| {
-                ui.label(if mask.iter().all(|&m| !m) {
-                    "Select a channel to display."
-                } else {
-                    "No data to display."
-                });
-            },
-        );
-        return None;
+    let sense = if plot.is_ok() { Sense::click() } else { Sense::hover() };
+    let (outer_rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 130.0), sense);
+    let painter = ui.painter_at(outer_rect);
+    let rect = Rect::from_min_max(outer_rect.min + Vec2::new(0.0, 4.0), outer_rect.max - Vec2::new(0.0, 12.0));
+    for fraction in [0.0, 0.5, 1.0] {
+        let y = rect.bottom() - fraction * rect.height();
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], HISTOGRAM_GRID_STROKE);
     }
+    let histogram = match plot {
+        Ok(histogram) => histogram,
+        Err((message, color)) => {
+            *mesh_cache = HistogramMeshCache::default();
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), message));
+            let font = TextStyle::Body.resolve(ui.style());
+            let galley = painter.layout(message.to_owned(), font, color, rect.width());
+            let text_rect = Rect::from_center_size(rect.center(), galley.size());
+            painter.rect_filled(text_rect.expand2(Vec2::new(4.0, 0.0)), 0.0, ui.visuals().panel_fill);
+            painter.galley(text_rect.min, galley, color);
+            return None;
+        }
+    };
 
-    let max_freq = histogram.visible_max(mask).max(1) as f32;
-    let (outer_rect, response) = ui.allocate_exact_size(desired_size, Sense::click());
+    let series = &histogram.bins;
+    let peak = histogram.visible_max(mask);
+    let max_freq = peak.max(1) as f32;
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Image,
             ui.is_enabled(),
             format!(
                 "Histogram, peak {} pixels, range {} to {}",
-                histogram.visible_max(mask),
+                peak,
                 format_value(histogram.range[0] as f64 * dtype.alpha()),
                 format_value(histogram.range[1] as f64 * dtype.alpha())
             ),
         )
     });
-    let painter = ui.painter_at(outer_rect);
     let axis_font = TextStyle::Small.resolve(ui.style());
-    let rect = Rect::from_min_max(outer_rect.min + Vec2::new(0.0, 4.0), outer_rect.max - Vec2::new(0.0, 12.0));
     let mut export_action = None;
-
-    if max_freq <= 0.0 {
-        return None;
-    }
-
     let bins = HISTOGRAM_BINS;
-    if bins == 0 {
-        return None;
-    }
-
     let bin_width = rect.width() / bins as f32;
 
     let mut bar_colors = histogram_bar_colors();
@@ -394,10 +400,6 @@ fn draw_histogram(
     }
     let label_colors = HISTOGRAM_LABEL_COLORS;
 
-    for fraction in [0.0, 0.5, 1.0] {
-        let y = rect.bottom() - fraction * rect.height();
-        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], HISTOGRAM_GRID_STROKE);
-    }
     for (fraction, align) in [
         (0.0, egui::Align2::LEFT_TOP),
         (0.5, egui::Align2::CENTER_TOP),
@@ -414,7 +416,7 @@ fn draw_histogram(
         );
     }
 
-    if histogram.visible_max(mask) == 0 {
+    if peak == 0 {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,

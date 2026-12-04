@@ -2351,23 +2351,14 @@ impl eframe::App for ViewerApp {
                                 .on_hover_text("Show the histogram of the current image.");
 
                             if self.show_histogram {
-                                if let Some(asset) = &self.state.asset {
-                                    match self.histogram_panel.show(ui, asset.image(), &mut self.show_histogram_channels, &mut self.edit_history) {
-                                        Ok(Some(export)) => self.handle_export_action(export),
-                                        Ok(None) => {},
-                                        Err(error) => {
-                                            eprintln!("Histogram failed: {error}");
-                                            self.toasts.add_error(format!("Histogram failed: {error}"));
-                                        }
+                                let image = self.state.asset.as_ref().map(|asset| asset.image());
+                                match self.histogram_panel.show(ui, image, &mut self.show_histogram_channels, &mut self.edit_history) {
+                                    Ok(Some(export)) => self.handle_export_action(export),
+                                    Ok(None) => {},
+                                    Err(error) => {
+                                        eprintln!("Histogram failed: {error}");
+                                        self.toasts.add_error(format!("Histogram failed: {error}"));
                                     }
-                                } else {
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(ui.available_width(), 142.0),
-                                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                        |ui| {
-                                            ui.label("No data to display.");
-                                        },
-                                    );
                                 }
                             }
 
