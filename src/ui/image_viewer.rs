@@ -227,6 +227,18 @@ impl ImageViewer {
             let available_points = ui.available_size();
             // Enable both drag (for panning / marquee) and click (for context menu)
             let (rect, resp) = ui.allocate_exact_size(available_points, egui::Sense::click_and_drag());
+            if resp.is_pointer_button_down_on()
+                && ui.input(|input| input.pointer.primary_pressed())
+                && ui.ctx().text_edit_focused()
+            {
+                // A drag in the viewer doesn't count as a click outside the editor.
+                ui.memory_mut(|memory| {
+                    if let Some(editor) = memory.focused() {
+                        memory.surrender_focus(editor);
+                    }
+                });
+                ui.ctx().request_repaint();
+            }
             let pixel_per_point = ui.ctx().pixels_per_point();
             let rect_pixels = rect * pixel_per_point;
 
