@@ -196,6 +196,19 @@ fn statistics_overlay_toggle(
     response
 }
 
+fn show_view_settings_section(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let title = egui::RichText::new("View Settings").heading().color(ui.visuals().text_color());
+    egui::CollapsingHeader::new(title).default_open(true).show_unindented(ui, |ui| {
+        // Reserve space for the independently scrolling image list.
+        let settings_height = (ui.available_height() - 100.0).max(140.0);
+        egui::ScrollArea::vertical()
+            .id_salt("view_settings_scroll")
+            .max_height(settings_height)
+            .auto_shrink([false, true])
+            .show(ui, add_contents);
+    });
+}
+
 pub struct ViewerApp {
     state: AppState,
     viewer: ImageViewer,
@@ -1984,17 +1997,9 @@ impl eframe::App for ViewerApp {
                 .resizable(true)
                 .size_range(Rangef::new(240.0, f32::INFINITY))
                 .show(ui, |ui| {
-                    // Keep the histogram axes and range controls reachable on short windows,
-                    // while reserving room for the independently scrolling image list.
-                    let settings_height = (ui.available_height() - 100.0).max(140.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("view_settings_scroll")
-                        .max_height(settings_height)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.heading("View Settings");
-                            });
+                    show_view_settings_section(
+                        ui,
+                        |ui| {
                             ui.style_mut().spacing.slider_rail_height = 4.0;
 
                             let channels = self.state.asset.as_ref().map(|a| a.image().spec().channels).unwrap_or(0);
@@ -2490,7 +2495,8 @@ impl eframe::App for ViewerApp {
                                 ui.separator();
                             }
 
-                        });
+                        },
+                    );
                     self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
                     ui.horizontal(|ui| {
                         ui.heading("Image List").on_hover_ui(|ui| {
