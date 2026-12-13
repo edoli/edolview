@@ -35,6 +35,8 @@ pub const PASTE_SHORTCUTS: &[Ksc] = &[
     Ksc::new(Modifiers::SHIFT, Key::Insert),
 ];
 pub const SAVE_IMAGE_SC: Ksc = Ksc::new(Modifiers::COMMAND, Key::S);
+pub const SIDEBAR_TOGGLE: Ksc = Ksc::new(Modifiers::COMMAND, Key::B);
+pub const STATUSBAR_TOGGLE: Ksc = Ksc::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::B);
 pub const ROI_PANEL_TOGGLE: Ksc = Ksc::new(Modifiers::NONE, Key::R);
 pub const ROI_ADD: Ksc = Ksc::new(Modifiers::COMMAND, Key::R);
 pub const ROI_PREV: Ksc = Ksc::new(Modifiers::NONE, Key::OpenBracket);

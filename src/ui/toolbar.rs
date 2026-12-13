@@ -134,9 +134,21 @@ impl Toolbar<'_> {
                     }
 
                     let statusbar_icon = icons.get_statusbar_panel(&ctx, state.is_show_statusbar);
-                    ui.toggle_icon(&mut state.is_show_statusbar, statusbar_icon, "Status Bar", None, None);
+                    ui.toggle_icon(
+                        &mut state.is_show_statusbar,
+                        statusbar_icon,
+                        "Status Bar",
+                        None,
+                        Some(crate::res::STATUSBAR_TOGGLE),
+                    );
                     let sidebar_icon = icons.get_sidebar_panel(&ctx, state.is_show_sidebar);
-                    ui.toggle_icon(&mut state.is_show_sidebar, sidebar_icon, "Sidebar", None, None);
+                    ui.toggle_icon(
+                        &mut state.is_show_sidebar,
+                        sidebar_icon,
+                        "Sidebar",
+                        None,
+                        Some(crate::res::SIDEBAR_TOGGLE),
+                    );
                     if !layout.grouped {
                         let rois_icon = icons.get_rois_panel(&ctx, *show_rois);
                         ui.toggle_icon(show_rois, rois_icon, "ROIs", None, Some(crate::res::ROI_PANEL_TOGGLE));

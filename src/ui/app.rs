@@ -1680,23 +1680,35 @@ impl ViewerApp {
         }
         let mut close_image = false;
         ctx.input_mut(|input| {
-            let shortcut = crate::res::CLOSE_IMAGE_SC;
             input.events.retain(|event| {
-                if let egui::Event::Key {
+                let egui::Event::Key {
                     key,
                     pressed: true,
                     repeat,
                     modifiers,
                     ..
                 } = event
-                {
-                    if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers) {
-                        // Holding the shortcut should close only the image active on the first press.
-                        close_image |= !repeat;
-                        return false;
+                else {
+                    return true;
+                };
+                let matches = |shortcut: egui::KeyboardShortcut| {
+                    *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers)
+                };
+                if matches(crate::res::CLOSE_IMAGE_SC) {
+                    // Holding the shortcut should close only the image active on the first press.
+                    close_image |= !repeat;
+                } else if matches(crate::res::SIDEBAR_TOGGLE) {
+                    if !repeat {
+                        self.state.is_show_sidebar = !self.state.is_show_sidebar;
                     }
+                } else if matches(crate::res::STATUSBAR_TOGGLE) {
+                    if !repeat {
+                        self.state.is_show_statusbar = !self.state.is_show_statusbar;
+                    }
+                } else {
+                    return true;
                 }
-                true
+                false
             });
         });
         if close_image {
