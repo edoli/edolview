@@ -335,6 +335,42 @@ impl AppState {
         self.marquee_rect = Recti::ZERO;
     }
 
+    pub fn retain_assets(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let primary_hash = self.asset_primary.as_ref().map(|asset| asset.hash());
+        let mut reached_primary = false;
+        let mut retained_before_primary = 0;
+        self.assets.retain(|hash, _| {
+            reached_primary |= primary_hash == Some(hash.as_str());
+            let retained = keep(hash);
+            if retained && !reached_primary {
+                retained_before_primary += 1;
+            }
+            retained
+        });
+
+        if primary_hash.is_some_and(|hash| !self.assets.contains_key(hash)) {
+            // The first surviving row after the primary now follows all surviving rows before it.
+            let replacement = self
+                .assets
+                .get_index(retained_before_primary)
+                .or_else(|| self.assets.last())
+                .map(|(hash, _)| hash.clone());
+            if let Some(hash) = replacement {
+                self.asset_secondary = None;
+                self.reset_marquee_rect();
+                self.set_asset_primary_by_hash(&hash);
+            } else {
+                self.clear_asset();
+            }
+        } else if self
+            .asset_secondary
+            .as_ref()
+            .is_some_and(|asset| !self.assets.contains_key(asset.hash()))
+        {
+            self.set_secondary_asset(None);
+        }
+    }
+
     pub fn set_marquee_rect(&mut self, rect: Recti) {
         // check marquee rect exceed image bounds
         if let Some(asset) = &self.asset {

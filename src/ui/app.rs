@@ -25,10 +25,10 @@ use crate::{
         StatisticsScope, StatisticsType, StatisticsUpdate, StatisticsWorker,
     },
     res::{
-        icons::Icons, ASSET_MULTI_SELECTION_FILL, ASSET_MULTI_SELECTION_HOVER_STROKE, ASSET_MULTI_SELECTION_STROKE,
-        ASSET_SECONDARY_SELECTION_FILL, CONTROL_LISTENER_UNAVAILABLE_TEXT, DANGER_TEXT, NOTICE_ERROR_TEXT,
-        NOTICE_WARNING_TEXT, RGB_CHANNEL_LABEL_COLORS, STATISTICS_MAX_TOGGLE_FILL, STATISTICS_MIN_TOGGLE_FILL,
-        UPDATE_ACCENT_FILL, UPDATE_ACCENT_TEXT,
+        icons::Icons, KeyboardShortcutExt, ASSET_MULTI_SELECTION_FILL, ASSET_MULTI_SELECTION_HOVER_STROKE,
+        ASSET_MULTI_SELECTION_STROKE, ASSET_SECONDARY_SELECTION_FILL, CONTROL_LISTENER_UNAVAILABLE_TEXT, DANGER_TEXT,
+        NOTICE_ERROR_TEXT, NOTICE_WARNING_TEXT, RGB_CHANNEL_LABEL_COLORS, STATISTICS_MAX_TOGGLE_FILL,
+        STATISTICS_MIN_TOGGLE_FILL, UPDATE_ACCENT_FILL, UPDATE_ACCENT_TEXT,
     },
     ui::{
         component::{
@@ -1678,6 +1678,34 @@ impl ViewerApp {
         if ctx.input_mut(|input| input.consume_shortcut(&crate::res::OPEN_FILE_SC)) {
             self.open_file_dialog(ctx);
         }
+        let mut close_image = false;
+        ctx.input_mut(|input| {
+            let shortcut = crate::res::CLOSE_IMAGE_SC;
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers) {
+                        // Holding the shortcut should close only the image active on the first press.
+                        close_image |= !repeat;
+                        return false;
+                    }
+                }
+                true
+            });
+        });
+        if close_image {
+            if let Some(hash) = self.state.asset_primary.as_ref().map(|asset| asset.hash().to_owned()) {
+                self.state.retain_assets(|asset_hash| asset_hash != hash);
+                self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
+                ctx.request_repaint();
+            }
+        }
         if !ctx.text_edit_focused() && ctx.input_mut(Self::consume_open_from_clipboard_shortcut) {
             self.open_from_clipboard(ctx);
         }
@@ -2680,7 +2708,12 @@ impl eframe::App for ViewerApp {
                                     row_response.context_menu(|ui| {
                                         let bulk_delete = self.asset_list_selection.contains(&hash);
                                         ui.visuals_mut().override_text_color = Some(DANGER_TEXT);
-                                        if ui.button("Delete").clicked() {
+                                        let delete_button = if !bulk_delete && Some(hash.as_str()) == asset_primary_hash.as_deref() {
+                                            menu_button_with_hint(ui, "Delete", crate::res::CLOSE_IMAGE_SC.format_sys())
+                                        } else {
+                                            egui::Button::new("Delete")
+                                        };
+                                        if ui.add(delete_button).clicked() {
                                             if bulk_delete {
                                                 to_remove.extend(self.asset_list_selection.hashes().cloned());
                                             } else {
@@ -2907,10 +2940,10 @@ impl eframe::App for ViewerApp {
                             self.state.set_secondary_asset(None);
                         }
 
-                        if to_retain.is_empty() {
-                            self.state.assets.retain(|hash, _| !to_remove.contains(hash));
-                        } else {
-                            self.state.assets.retain(|hash, _| to_retain.contains(hash));
+                        if !to_retain.is_empty() {
+                            self.state.retain_assets(|hash| to_retain.contains(hash));
+                        } else if !to_remove.is_empty() {
+                            self.state.retain_assets(|hash| !to_remove.contains(hash));
                         }
 
                         if let Some((hash, insertion_index)) = reorder_request {
@@ -2918,11 +2951,6 @@ impl eframe::App for ViewerApp {
                         }
 
                         self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
-                        if self.state.asset_primary.as_ref().is_some_and(|asset| !self.state.assets.contains_key(asset.hash())) {
-                            self.state.clear_asset();
-                        } else if self.state.asset_secondary.as_ref().is_some_and(|asset| !self.state.assets.contains_key(asset.hash())) {
-                            self.state.set_secondary_asset(None);
-                        }
                     });
                 });
             ui.set_style(original_style);
