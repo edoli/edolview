@@ -44,7 +44,7 @@ impl<'a> Drop for ScopedTimer<'a> {
             eprintln!("[{}] took: {:.2?}", self.name, elapsed);
         }
 
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "debug-ui"))]
         crate::debug::DEBUG_STATE.lock().unwrap().add_timing(self.name, elapsed);
     }
 }

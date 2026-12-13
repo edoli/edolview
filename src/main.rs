@@ -29,7 +29,7 @@ mod util;
 #[cfg(target_os = "windows")]
 mod windows_install;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "debug-ui"))]
 mod debug;
 
 const ICON_DATA: &[u8] = include_bytes!("../icons/icon.png");

@@ -3077,7 +3077,7 @@ impl eframe::App for ViewerApp {
         }
 
         // Debug window
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "debug-ui"))]
         {
             crate::debug::debug_window(&ctx);
         }
