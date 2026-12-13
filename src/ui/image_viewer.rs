@@ -143,6 +143,7 @@ impl ImageViewer {
         show_statistics: bool,
         show_statistics_min_overlay_channels: [bool; 4],
         show_statistics_max_overlay_channels: [bool; 4],
+        sidebar_underlay: Option<(egui::Painter, egui::layers::ShapeIdx)>,
     ) {
         let Some(asset) = app_state.asset.clone() else {
             if let Some(render_state) = frame.wgpu_render_state() {
@@ -665,10 +666,22 @@ impl ImageViewer {
             }
 
             if let Some(render_state) = frame.wgpu_render_state() {
-                let viewport_size = vec2(rect_pixels.width(), rect_pixels.height());
+                // Extend only the rendered right edge. Pan, fit and input still use the
+                // unobstructed panes, whose origins are also the shader's pixel origins.
+                let mut paint_rect = rect;
+                let mut viewport_pixels = rect_pixels;
                 let left_pane_pixels = left_pane_rect * pixel_per_point;
-                let right_pane_pixels = right_pane_rect * pixel_per_point;
-                let pane_viewport_size = vec2(left_pane_pixels.width(), left_pane_pixels.height());
+                let mut right_pane_pixels = right_pane_rect * pixel_per_point;
+                if let Some((painter, _)) = &sidebar_underlay {
+                    let right = painter.clip_rect().right().max(rect.right());
+                    paint_rect.set_right(right);
+                    let right_px = right * pixel_per_point;
+                    viewport_pixels.set_right(right_px);
+                    right_pane_pixels.set_right(right_px);
+                    // Round the endpoints together so the viewport fits the surface at fractional DPI.
+                    viewport_pixels = viewport_pixels.round();
+                    right_pane_pixels = right_pane_pixels.round();
+                }
                 let image_size = vec2(spec.width as f32, spec.height as f32);
 
                 let scale = self.zoom();
@@ -722,7 +735,11 @@ impl ImageViewer {
                     renderer.write_params(
                         &render_state.queue,
                         0,
-                        if split_view { pane_viewport_size } else { viewport_size },
+                        if split_view {
+                            left_pane_pixels.size()
+                        } else {
+                            viewport_pixels.size()
+                        },
                         image_size,
                         channel_index,
                         &min_max_primary,
@@ -737,7 +754,7 @@ impl ImageViewer {
                         renderer.write_params(
                             &render_state.queue,
                             1,
-                            pane_viewport_size,
+                            right_pane_pixels.size(),
                             image_size,
                             channel_index,
                             &min_max_secondary,
@@ -853,7 +870,7 @@ impl ImageViewer {
                     }
 
                     let mut panes = vec![PaneDraw {
-                        viewport_px: if split_view { left_pane_pixels } else { rect_pixels },
+                        viewport_px: if split_view { left_pane_pixels } else { viewport_pixels },
                         slot: ImageSlot::Primary,
                         uniform_slot: 0,
                     }];
@@ -865,10 +882,15 @@ impl ImageViewer {
                         });
                     }
                     drop(egui_renderer);
-                    ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(
-                        rect,
+                    let callback = eframe::egui_wgpu::Callback::new_paint_callback(
+                        paint_rect,
                         ImagePaintCallback { panes, export },
-                    ));
+                    );
+                    if let Some((painter, slot)) = sidebar_underlay {
+                        painter.set(slot, callback);
+                    } else {
+                        ui.painter().add(callback);
+                    }
                 }
 
                 for (pane, on_secondary) in

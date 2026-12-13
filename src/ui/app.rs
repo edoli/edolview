@@ -1209,6 +1209,26 @@ impl ViewerApp {
                 ui.heading("Configuration");
                 ui.add_space(8.0);
 
+                let mut transparency = self.app_settings.sidebar_background_transparency;
+                ui.horizontal(|ui| {
+                    ui.label("Sidebar background");
+                    ui.selectable_value(&mut transparency, 0, "Opaque")
+                        .on_hover_text("0% transparency");
+                    ui.selectable_value(
+                        &mut transparency,
+                        crate::settings::SIDEBAR_TRANSLUCENT_TRANSPARENCY,
+                        "Translucent",
+                    )
+                    .on_hover_text("Black background with 30% transparency");
+                });
+                if transparency != self.app_settings.sidebar_background_transparency {
+                    self.app_settings.sidebar_background_transparency = transparency;
+                    if let Err(err) = self.app_settings.save() {
+                        eprintln!("Failed to save sidebar background transparency: {err}");
+                        self.toasts.add_error(err);
+                    }
+                }
+
                 ui.checkbox(&mut self.state.copy_use_original_size, "Copy at original size")
                     .on_hover_ui(|ui| {
                         shortcut_hint(ui, "Copy at original size", Some(crate::res::COPY_SC));
@@ -1992,11 +2012,34 @@ impl eframe::App for ViewerApp {
             }
         }
 
+        let mut sidebar_underlay = None;
         if self.state.is_show_sidebar {
+            let transparency = f32::from(self.app_settings.sidebar_background_transparency) / 100.0;
+            let opacity = 1.0 - transparency;
+            let panel_frame = egui::Frame::side_top_panel(ui.style());
+            let original_style = ui.style().clone();
+            let panel_frame = if transparency > 0.0 {
+                // Reserve a paint slot below the sidebar, while the panel still owns its layout and input.
+                let painter = ui.painter().with_clip_rect(ui.available_rect_before_wrap());
+                let slot = painter.add(egui::Shape::Noop);
+                sidebar_underlay = Some((painter, slot));
+
+                // The panel paints the separator using its parent's widget strokes.
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.noninteractive.bg_stroke.color = widgets.noninteractive.bg_stroke.color.gamma_multiply(opacity);
+                widgets.hovered.fg_stroke.color = widgets.hovered.fg_stroke.color.gamma_multiply(opacity);
+                widgets.active.fg_stroke.color = widgets.active.fg_stroke.color.gamma_multiply(opacity);
+
+                panel_frame.fill(crate::res::BACKGROUND_BLACK.gamma_multiply(opacity))
+            } else {
+                panel_frame
+            };
             egui::Panel::right("right")
                 .resizable(true)
                 .size_range(Rangef::new(240.0, f32::INFINITY))
+                .frame(panel_frame)
                 .show(ui, |ui| {
+                    ui.set_style(original_style.clone());
                     show_view_settings_section(
                         ui,
                         |ui| {
@@ -2882,6 +2925,7 @@ impl eframe::App for ViewerApp {
                         }
                     });
                 });
+            ui.set_style(original_style);
         }
 
         self.paint_asset_drag_preview(&ctx);
@@ -2899,6 +2943,7 @@ impl eframe::App for ViewerApp {
                     self.show_statistics,
                     self.show_statistics_min_overlay_channels,
                     self.show_statistics_max_overlay_channels,
+                    sidebar_underlay,
                 );
                 self.edit_history.observe(
                     before,

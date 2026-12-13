@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ui::gpu::ShaderParams;
 
 pub const VIEW_PRESET_COUNT: usize = 9;
+pub const SIDEBAR_TRANSLUCENT_TRANSPARENCY: u8 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +89,8 @@ pub struct AppSettings {
     #[serde(default = "default_integral_table_precompute")]
     pub integral_table_precompute: bool,
     #[serde(default)]
+    pub sidebar_background_transparency: u8,
+    #[serde(default)]
     pub ui_state: PersistentUiState,
     #[serde(default = "default_view_presets")]
     pub view_presets: Vec<Option<ViewPreset>>,
@@ -120,6 +123,7 @@ impl Default for AppSettings {
         Self {
             external_open_mode: ExternalOpenMode::NewWindow,
             integral_table_precompute: default_integral_table_precompute(),
+            sidebar_background_transparency: 0,
             ui_state: PersistentUiState::default(),
             view_presets: default_view_presets(),
         }
@@ -179,6 +183,10 @@ impl AppSettings {
     }
 
     fn normalize(&mut self) {
+        // Any nonzero value saved by the old slider maps to the translucent mode.
+        if self.sidebar_background_transparency > 0 {
+            self.sidebar_background_transparency = SIDEBAR_TRANSLUCENT_TRANSPARENCY;
+        }
         self.view_presets.resize(VIEW_PRESET_COUNT, None);
         self.view_presets.truncate(VIEW_PRESET_COUNT);
     }
