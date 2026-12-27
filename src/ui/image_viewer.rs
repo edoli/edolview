@@ -682,8 +682,6 @@ impl ImageViewer {
                     viewport_pixels = viewport_pixels.round();
                     right_pane_pixels = right_pane_pixels.round();
                 }
-                let image_size = vec2(spec.width as f32, spec.height as f32);
-
                 let scale = self.zoom();
                 let position = self.pan;
 
@@ -740,7 +738,7 @@ impl ImageViewer {
                         } else {
                             viewport_pixels.size()
                         },
-                        image_size,
+                        ImageSlot::Primary,
                         channel_index,
                         &min_max_primary,
                         scale,
@@ -755,7 +753,7 @@ impl ImageViewer {
                             &render_state.queue,
                             1,
                             right_pane_pixels.size(),
-                            image_size,
+                            ImageSlot::Secondary,
                             channel_index,
                             &min_max_secondary,
                             scale,
@@ -786,7 +784,7 @@ impl ImageViewer {
                                 &render_state.queue,
                                 2,
                                 egui::vec2(out_w as f32, out_h as f32),
-                                image_size,
+                                slot,
                                 channel_index,
                                 if export_secondary {
                                     &min_max_secondary
@@ -1215,12 +1213,12 @@ impl ImageViewer {
                     });
                     let mut egui_renderer = render_state.renderer.write();
                     if let Some(renderer) = egui_renderer.callback_resources.get_mut::<GpuRenderer>() {
-                        for (minimap, _, uniform_slot, min_max) in minimaps.iter().flatten() {
+                        for (minimap, slot, uniform_slot, min_max) in minimaps.iter().flatten() {
                             renderer.write_params(
                                 &render_state.queue,
                                 *uniform_slot,
                                 minimap.image_rect.size() * pixel_per_point,
-                                minimap.image_size,
+                                *slot,
                                 channel_index,
                                 min_max,
                                 minimap.scale * pixel_per_point,

@@ -10,7 +10,6 @@ use crate::{
 
 pub struct ViewportMinimap {
     pub image_rect: Rect,
-    pub image_size: Vec2,
     pub scale: f32,
     visible_image: Rect,
     visible_rect: Option<Rect>,
@@ -34,7 +33,6 @@ impl ViewportMinimap {
         });
         Some(Self {
             image_rect,
-            image_size,
             scale,
             visible_image,
             visible_rect,

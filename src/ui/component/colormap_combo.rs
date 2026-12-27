@@ -6,11 +6,11 @@ use eframe::{
 };
 
 use super::egui_ext::ResponseExt;
-use crate::ui::gpu::mono_colormap_preview_pipeline;
+use crate::ui::gpu::colormap_preview_pipeline;
 
 type PreviewResult = (String, Result<wgpu::RenderPipeline, String>);
 
-pub fn colormap_popup_contents(ui: &mut egui::Ui, add_colormaps: impl FnOnce(&mut egui::Ui)) -> bool {
+fn colormap_popup_contents(ui: &mut egui::Ui, add_colormaps: impl FnOnce(&mut egui::Ui)) -> bool {
     // Only the colormap choices scroll; keep the folder action visible below them.
     let footer_height = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
     let list_height = ui.spacing().combo_height.min((ui.available_height() - footer_height).max(0.0));
@@ -31,18 +31,19 @@ pub fn colormap_popup_contents(ui: &mut egui::Ui, add_colormaps: impl FnOnce(&mu
 }
 
 #[derive(Default)]
-pub struct MonoColormapPreviews {
+pub struct ColormapPreviews {
     pipelines: HashMap<String, wgpu::RenderPipeline>,
     pending: Option<mpsc::Receiver<PreviewResult>>,
     started: bool,
 }
 
-impl MonoColormapPreviews {
+impl ColormapPreviews {
     pub fn prepare(
         &mut self,
         ctx: &egui::Context,
         render_state: &egui_wgpu::RenderState,
         names: &[String],
+        is_mono: bool,
     ) -> Vec<String> {
         if !self.started {
             self.started = true;
@@ -55,7 +56,7 @@ impl MonoColormapPreviews {
             // Compile once off the UI thread, then reuse the GPU pipelines on every popup opening.
             thread::spawn(move || {
                 for name in names {
-                    let result = mono_colormap_preview_pipeline(&device, format, &name)
+                    let result = colormap_preview_pipeline(&device, format, &name, is_mono)
                         .map_err(|error| format!("Failed to preview colormap '{name}': {error}"));
                     if tx.send((name, result)).is_err() {
                         break;

@@ -32,12 +32,12 @@ use crate::{
     },
     ui::{
         component::{
-            channel_label, channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
-            egui_ext::{ComboBoxExt, ResponseExt, Size, UiExt},
+            channel_label, channel_toggle_ui, display_controls_ui, draw_multi_line_plot,
+            egui_ext::{ComboBoxExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
-            show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, CopyExport, ExportAction,
-            HistogramPanel, MonoColormapPreviews, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
-            SIDEBAR_GROUP_GAP, SIDEBAR_TITLE_SIZE,
+            show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, ColormapPreviews, CopyExport,
+            ExportAction, HistogramPanel, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt, SIDEBAR_GROUP_GAP,
+            SIDEBAR_TITLE_SIZE,
         },
         fonts::{apply_fallback_fonts, spawn_fallback_font_loader, LoadedFallbackFonts},
         ImageViewer,
@@ -199,7 +199,8 @@ fn statistics_overlay_toggle(
 pub struct ViewerApp {
     state: AppState,
     viewer: ImageViewer,
-    mono_colormap_previews: MonoColormapPreviews,
+    mono_colormap_previews: ColormapPreviews,
+    rgb_colormap_previews: ColormapPreviews,
     asset_list_selection: AssetListSelection,
     last_path: Option<PathBuf>,
     image_loader: ImageLoader,
@@ -346,7 +347,8 @@ impl ViewerApp {
         Self {
             state,
             viewer: ImageViewer::new(),
-            mono_colormap_previews: MonoColormapPreviews::default(),
+            mono_colormap_previews: ColormapPreviews::default(),
+            rgb_colormap_previews: ColormapPreviews::default(),
             asset_list_selection: AssetListSelection::default(),
 
             last_path: None,
@@ -2077,12 +2079,15 @@ impl eframe::App for ViewerApp {
                             let channels = self.state.asset.as_ref().map(|a| a.image().spec().channels).unwrap_or(0);
                             let is_mono = self.state.channel_index != -1 || channels == 1;
 
-                            if is_mono {
-                                if let Some(render_state) = frame.wgpu_render_state() {
-                                    for error in self.mono_colormap_previews.prepare(&ctx, render_state, &self.state.colormap_mono_list) {
-                                        eprintln!("{error}");
-                                        self.toasts.add_error(error);
-                                    }
+                            let (previews, names, colormap) = if is_mono {
+                                (&mut self.mono_colormap_previews, &self.state.colormap_mono_list, &mut self.state.colormap_mono)
+                            } else {
+                                (&mut self.rgb_colormap_previews, &self.state.colormap_rgb_list, &mut self.state.colormap_rgb)
+                            };
+                            if let Some(render_state) = frame.wgpu_render_state() {
+                                for error in previews.prepare(&ctx, render_state, names, is_mono) {
+                                    eprintln!("{error}");
+                                    self.toasts.add_error(error);
                                 }
                             }
 
@@ -2113,41 +2118,10 @@ impl eframe::App for ViewerApp {
                                 let colormap_combo = egui::ComboBox::from_id_salt(if is_mono { "colormap_mono" } else { "colormap_rgb" })
                                     .width(colormap_ui.available_width())
                                     .truncate();
-                                let previous_colormap = if is_mono {
-                                    self.state.colormap_mono.clone()
-                                } else {
-                                    self.state.colormap_rgb.clone()
-                                };
-                                if is_mono {
-                                    self.mono_colormap_previews.show(
-                                        colormap_ui,
-                                        colormap_combo,
-                                        &mut self.state.colormap_mono,
-                                        &self.state.colormap_mono_list,
-                                        &mut open_custom_colormap,
-                                    )
-                                } else {
-                                    let response = colormap_combo
-                                        .height(f32::INFINITY)
-                                        .selected_text(self.state.colormap_rgb.as_str())
-                                        .show_ui(colormap_ui, |ui| {
-                                            open_custom_colormap |= colormap_popup_contents(ui, |ui| {
-                                            for name in &self.state.colormap_rgb_list {
-                                                ui.selectable_value(&mut self.state.colormap_rgb, name.clone(), name);
-                                            }
-                                            });
-                                        });
-                                    response.response.hover_scroll(
-                                        colormap_ui,
-                                        &self.state.colormap_rgb_list,
-                                        &mut self.state.colormap_rgb,
-                                        false,
-                                    );
-                                    response
-                                }
-                                .response
-                                .on_hover_text("Colormap");
-                                let colormap = if is_mono { &self.state.colormap_mono } else { &self.state.colormap_rgb };
+                                let previous_colormap = colormap.clone();
+                                previews.show(colormap_ui, colormap_combo, colormap, names, &mut open_custom_colormap)
+                                    .response
+                                    .on_hover_text("Colormap");
                                 if *colormap != previous_colormap {
                                     self.edit_history.record(
                                         EditValue::Colormap { mono: is_mono, name: previous_colormap },

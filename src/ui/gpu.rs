@@ -15,7 +15,7 @@ use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    model::{GpuImageTexture, Image, MinMaxTotal},
+    model::{GpuImageTexture, Image, ImageSpec, MinMaxTotal},
     util::path_ext::colormap_file,
 };
 
@@ -124,14 +124,14 @@ struct GpuParams {
     overlay_max_values: [f32; 4],
     background_color_a: [f32; 4],
     background_color_b: [f32; 4],
-    background: [f32; 4],
+    display: [f32; 4], // checker size, source channel count, reserved, reserved
 }
 
 impl GpuParams {
     #[allow(clippy::too_many_arguments)]
     fn image(
         viewport_size: Vec2,
-        image_size: Vec2,
+        spec: &ImageSpec,
         channel_index: i32,
         min_max: &MinMaxTotal,
         scale: f32,
@@ -167,7 +167,7 @@ impl GpuParams {
         };
 
         Self {
-            viewport_image: [viewport_size.x, viewport_size.y, image_size.x, image_size.y],
+            viewport_image: [viewport_size.x, viewport_size.y, spec.width as f32, spec.height as f32],
             transform: [scale, position.x, position.y, channel_index as f32],
             color: [
                 shader.use_alpha as u8 as f32,
@@ -197,7 +197,7 @@ impl GpuParams {
             overlay_max_values: overlay.max_values,
             background_color_a: color_to_linear_f32(background_a),
             background_color_b: color_to_linear_f32(background_b),
-            background: [16.0, 0.0, 0.0, 0.0],
+            display: [16.0, spec.channels as f32, 0.0, 0.0],
         }
     }
 }
@@ -273,7 +273,7 @@ impl egui_wgpu::CallbackTrait for ImagePaintCallback {
 }
 
 struct GpuImage {
-    _texture: Arc<GpuImageTexture>,
+    texture: Arc<GpuImageTexture>,
     bind_group: wgpu::BindGroup,
     image_id: u64,
 }
@@ -522,7 +522,7 @@ impl GpuRenderer {
         queue: &wgpu::Queue,
         slot: u32,
         viewport_size: Vec2,
-        image_size: Vec2,
+        image_slot: ImageSlot,
         channel_index: i32,
         min_max: &MinMaxTotal,
         scale: f32,
@@ -533,9 +533,12 @@ impl GpuRenderer {
         background_b: Color32,
     ) {
         debug_assert!((slot as u64) < PARAM_SLOT_COUNT);
+        let Some(image) = self.image(image_slot) else {
+            return;
+        };
         let params = GpuParams::image(
             viewport_size,
-            image_size,
+            &image.texture.spec,
             channel_index,
             min_max,
             scale,
@@ -702,7 +705,7 @@ fn upload_image(
         ],
     });
     Ok(GpuImage {
-        _texture: texture,
+        texture,
         bind_group,
         image_id: image.id(),
     })
@@ -713,7 +716,9 @@ fn read_colormap(name: &str, is_mono: bool) -> Result<String> {
     std::fs::read_to_string(&path).map_err(|error| eyre!("Failed to read colormap file '{}': {error}", path.display()))
 }
 
-fn compile_fragment_source(device: &wgpu::Device, source: &str) -> Result<wgpu::ShaderModule> {
+fn compile_fragment(device: &wgpu::Device, code: &str, pass: FragmentPass) -> Result<wgpu::ShaderModule> {
+    let preview = !matches!(pass, FragmentPass::Image { .. });
+    let source = &build_fragment_source(code, pass);
     let mut frontend = naga::front::glsl::Frontend::default();
     let mut module = frontend
         .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), source)
@@ -727,22 +732,36 @@ fn compile_fragment_source(device: &wgpu::Device, source: &str) -> Result<wgpu::
             }
         }
     }
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .map_err(|error| eyre!(error.emit_to_string(source)))?;
+    // Preview callbacks have no image bind group. Reject dependent custom shaders before drawing.
+    if preview
+        && module
+            .global_variables
+            .iter()
+            .any(|(id, var)| var.binding.is_some() && !info.get_entry_point(0)[id].is_empty())
+    {
+        return Err(eyre!("Preview requires a colormap independent of image textures and uniforms"));
+    }
     Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("edolview image fragment shader"),
         source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
     }))
 }
 
-pub(super) fn mono_colormap_preview_pipeline(
+pub(super) fn colormap_preview_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     name: &str,
+    is_mono: bool,
 ) -> Result<wgpu::RenderPipeline> {
-    let source = build_fragment_source(&read_colormap(name, true)?, FragmentPass::Preview);
-    let fragment = compile_fragment_source(device, &source)?;
+    let pass = if is_mono {
+        FragmentPass::MonoPreview
+    } else {
+        FragmentPass::RgbPreview
+    };
+    let fragment = compile_fragment(device, &read_colormap(name, is_mono)?, pass)?;
     let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("edolview colormap preview vertex shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(
@@ -762,7 +781,7 @@ struct VertexOut {
         )),
     });
     Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("edolview mono colormap preview pipeline"),
+        label: Some("edolview colormap preview pipeline"),
         layout: None,
         vertex: wgpu::VertexState {
             module: &vertex,
@@ -790,7 +809,8 @@ struct VertexOut {
 
 enum FragmentPass {
     Image { is_mono: bool },
-    Preview,
+    MonoPreview,
+    RgbPreview,
 }
 
 fn build_fragment_source(colormap_code: &str, pass: FragmentPass) -> String {
@@ -798,6 +818,12 @@ fn build_fragment_source(colormap_code: &str, pass: FragmentPass) -> String {
     let (helpers, image_main) = IMAGE_SHADER_CODE
         .split_once("%colormap_function%")
         .expect("image shader must contain the colormap insertion point");
+    // Previews sample synthetic inputs without binding any image uniforms.
+    let channel_count = match pass {
+        FragmentPass::Image { .. } => "int(p.display.y)",
+        FragmentPass::MonoPreview => "1",
+        FragmentPass::RgbPreview => "3",
+    };
     let entry = match pass {
         FragmentPass::Image { is_mono } => {
             let process = if is_mono {
@@ -808,7 +834,8 @@ fn build_fragment_source(colormap_code: &str, pass: FragmentPass) -> String {
             image_main.replace("%color_process%", process)
         }
         // A fixed 0..1 ramp independent of image normalization, exposure and gamma.
-        FragmentPass::Preview => "void main() { frag_color = vec4(colormap(v_tex_coord.x), 1.0); }".to_owned(),
+        FragmentPass::MonoPreview => "void main() { frag_color = vec4(colormap(v_tex_coord.x), 1.0); }".to_owned(),
+        FragmentPass::RgbPreview => include_str!("gpu_rgb_preview.frag").to_owned(),
     };
     let mut base = helpers
         .lines()
@@ -837,7 +864,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
     vec4 overlay_max_values;
     vec4 background_color_a;
     vec4 background_color_b;
-    vec4 background;
+    vec4 display;
 } p;
 layout(set = 0, binding = 1) uniform texture2D u_texture;
 
@@ -893,7 +920,7 @@ vec4 sample_image(vec2 uv) {
 "#;
     let prelude = base.replacen("#version 450 core", &format!("#version 450 core\n{declarations}"), 1);
     let entry = entry.replace("texture2D(u_texture, v_tex_coord)", "sample_image(v_tex_coord)");
-    format!("{prelude}\n{colormap_code}\n{entry}")
+    format!("{prelude}\n#define u_channel_count {channel_count}\n{colormap_code}\n{entry}")
 }
 
 fn create_image_pipelines(
@@ -904,8 +931,7 @@ fn create_image_pipelines(
     code: &str,
     is_mono: bool,
 ) -> Result<ImagePipelines> {
-    let source = build_fragment_source(code, FragmentPass::Image { is_mono });
-    let fragment = compile_fragment_source(device, &source)?;
+    let fragment = compile_fragment(device, code, FragmentPass::Image { is_mono })?;
     let display = create_image_pipeline(device, layout, format, vertex, &fragment);
     let export = if format == wgpu::TextureFormat::Rgba8Unorm {
         display.clone()
@@ -1008,7 +1034,7 @@ struct Params {
     min_values: vec4<f32>, max_values: vec4<f32>, scale_modes: vec4<f32>, overlay_flags: vec4<f32>,
     overlay_show_min: vec4<f32>, overlay_show_max: vec4<f32>, overlay_scope: vec4<f32>,
     overlay_min_values: vec4<f32>, overlay_max_values: vec4<f32>,
-    background_color_a: vec4<f32>, background_color_b: vec4<f32>, background: vec4<f32>,
+    background_color_a: vec4<f32>, background_color_b: vec4<f32>, display: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 "#;
@@ -1059,7 +1085,7 @@ struct BackgroundOut { @builtin(position) position: vec4<f32>, @location(0) uv: 
     return out;
 }
 @fragment fn fs_background(in: BackgroundOut) -> @location(0) vec4<f32> {
-    let g = floor((in.uv * p.viewport_image.xy - p.transform.yz) / p.background.x);
+    let g = floor((in.uv * p.viewport_image.xy - p.transform.yz) / p.display.x);
     let parity = (i32(g.x + g.y) & 1) != 0;
     return select(p.background_color_a, p.background_color_b, parity);
 }
@@ -1123,39 +1149,35 @@ mod tests {
     #[test]
     fn colormap_preview_preserves_custom_shader_comments() {
         let code = "// void main() is provided by the viewer\nvec3 colormap(float v) { return vec3(v); }";
-        let source = build_fragment_source(code, FragmentPass::Preview);
+        let source = build_fragment_source(code, FragmentPass::MonoPreview);
         assert!(source.contains(code));
         naga::front::glsl::Frontend::default()
             .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), &source)
             .unwrap();
     }
 
-    #[test]
-    fn minimaps_render_full_image_without_changing_main_view_or_export() {
-        struct TestImage(Arc<GpuImageTexture>);
-        impl Image for TestImage {
-            fn id(&self) -> u64 {
-                1
-            }
-            fn spec(&self) -> crate::model::ImageSpec {
-                self.0.spec.clone()
-            }
-            fn data(&self) -> Option<&[f32]> {
-                None
-            }
-            fn gpu_texture(&self) -> Result<Arc<GpuImageTexture>> {
-                Ok(self.0.clone())
-            }
+    struct TestImage(Arc<GpuImageTexture>);
+    impl Image for TestImage {
+        fn id(&self) -> u64 {
+            self.0.spec.channels as u64
         }
+        fn spec(&self) -> ImageSpec {
+            self.0.spec.clone()
+        }
+        fn data(&self) -> Option<&[f32]> {
+            None
+        }
+        fn gpu_texture(&self) -> Result<Arc<GpuImageTexture>> {
+            Ok(self.0.clone())
+        }
+    }
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+    fn test_image(device: &wgpu::Device, queue: &wgpu::Queue, spec: ImageSpec, pixels: &[[f32; 4]]) -> TestImage {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("minimap source quadrants"),
+            label: Some("test pixels"),
             size: wgpu::Extent3d {
-                width: 4,
-                height: 4,
+                width: spec.width as u32,
+                height: spec.height as u32,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1165,6 +1187,99 @@ mod tests {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16 * spec.width as u32),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        TestImage(Arc::new(GpuImageTexture {
+            view: texture.create_view(&Default::default()),
+            texture,
+            spec,
+        }))
+    }
+
+    fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range().unwrap().to_vec();
+        buffer.unmap();
+        bytes
+    }
+
+    #[test]
+    fn magnitude_uses_only_source_channels_after_offset() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut renderer = GpuRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, false).unwrap();
+        renderer.update_colormap(&device, "magnitude", false);
+        assert!(renderer.last_error().is_none());
+        let shader = ShaderParams {
+            offset: 0.2,
+            use_alpha: false,
+            ..Default::default()
+        };
+        // After offset the vector is (0.3, 0.4) or (0.3, 0.4, 0.2), regardless of alpha.
+        for (slot, channels, expected) in [
+            (ImageSlot::Primary, 2, 0.5_f32),
+            (ImageSlot::Secondary, 3, 0.29_f32.sqrt()),
+            (ImageSlot::Secondary, 4, 0.29_f32.sqrt()),
+        ] {
+            let image = test_image(
+                &device,
+                &queue,
+                ImageSpec::new(1, 1, channels, crate::model::PixelType::F32),
+                &[[0.1, 0.2, 0.0, 1.0]],
+            );
+            renderer.sync_image(&device, &queue, slot, Some(&image)).unwrap();
+            renderer.write_params(
+                &queue,
+                2,
+                Vec2::splat(1.0),
+                slot,
+                -1,
+                &crate::model::empty_minmax(),
+                1.0,
+                Vec2::ZERO,
+                &shader,
+                &MinMaxOverlay::default(),
+                Color32::BLACK,
+                Color32::BLACK,
+            );
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let export = renderer
+                .encode_export(
+                    &device,
+                    &mut encoder,
+                    &ExportRequest {
+                        width: 1,
+                        height: 1,
+                        slot,
+                        completion: Arc::new(|_| {}),
+                    },
+                )
+                .unwrap();
+            queue.submit([encoder.finish()]);
+            let bytes = read_buffer(&device, &export.buffer);
+            let gray = (expected * 255.0).round() as u8;
+            assert!(bytes[..3].iter().all(|v| v.abs_diff(gray) <= 1), "{channels} channels");
+        }
+    }
+
+    #[test]
+    fn minimaps_render_full_image_without_changing_main_view_or_export() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let quadrants = [
             [1.0_f32, 0.0, 0.0, 1.0],
             [0.0, 1.0, 0.0, 1.0],
@@ -1172,23 +1287,9 @@ mod tests {
             [1.0; 4],
         ];
         let pixels: Vec<_> = (0..4)
-            .flat_map(|y| (0..4).flat_map(move |x| quadrants[(y / 2) * 2 + x / 2]))
+            .flat_map(|y| (0..4).map(move |x| quadrants[(y / 2) * 2 + x / 2]))
             .collect();
-        queue.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(&pixels),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(64),
-                rows_per_image: Some(4),
-            },
-            texture.size(),
-        );
-        let image = TestImage(Arc::new(GpuImageTexture {
-            view: texture.create_view(&Default::default()),
-            texture,
-            spec: crate::model::ImageSpec::new(4, 4, 4, crate::model::PixelType::F32),
-        }));
+        let image = test_image(&device, &queue, ImageSpec::new(4, 4, 4, crate::model::PixelType::F32), &pixels);
         let mut renderer = GpuRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, false).unwrap();
         renderer.sync_image(&device, &queue, ImageSlot::Primary, Some(&image)).unwrap();
         for (slot, size, scale) in [
@@ -1201,7 +1302,7 @@ mod tests {
                 &queue,
                 slot,
                 Vec2::splat(size),
-                Vec2::splat(4.0),
+                ImageSlot::Primary,
                 -1,
                 &crate::model::empty_minmax(),
                 scale,
@@ -1286,18 +1387,8 @@ mod tests {
             target.size(),
         );
         queue.submit([encoder.finish()]);
-        let read = |buffer: &wgpu::Buffer| {
-            let slice = buffer.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            rx.recv().unwrap().unwrap();
-            let bytes = slice.get_mapped_range().unwrap().to_vec();
-            buffer.unmap();
-            bytes
-        };
-        let display = read(&readback);
-        let export = read(&export.buffer);
+        let display = read_buffer(&device, &readback);
+        let export = read_buffer(&device, &export.buffer);
         let pixel = |bytes: &[u8], x: usize, y: usize| bytes[(y * 64 + x) * 4..][..4].to_vec();
         assert_eq!(pixel(&display, 60, 30), [255, 0, 0, 255], "main view stays zoomed");
         for (points, bytes) in [
@@ -1312,26 +1403,31 @@ mod tests {
     }
 
     #[test]
-    fn mono_colormap_previews_render_reference_bars() {
+    fn colormap_previews_render_reference_bars() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut names: Vec<_> = std::fs::read_dir("colormap/mono")
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("glsl"))
-            .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
-            .collect();
-        names.sort();
-        let pipelines: Vec<_> = names
-            .iter()
-            .map(|name| mono_colormap_preview_pipeline(&device, wgpu::TextureFormat::Rgba8Unorm, name).unwrap())
-            .collect();
+        let code = "vec3 colormap(vec3 t) { return t * u_exposure; }";
+        let err = compile_fragment(&device, code, FragmentPass::RgbPreview).unwrap_err();
+        assert!(err.to_string().contains("image textures and uniforms"));
+        let mut maps = Vec::new();
+        for (directory, is_mono) in [("colormap/mono", true), ("colormap/rgb", false)] {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "glsl") {
+                    let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    let pipeline =
+                        colormap_preview_pipeline(&device, wgpu::TextureFormat::Rgba8Unorm, &name, is_mono).unwrap();
+                    maps.push((name, is_mono, pipeline));
+                }
+            }
+        }
+        const HEIGHT: u32 = 12;
         let extent = wgpu::Extent3d {
             width: 256,
-            height: names.len() as u32,
+            height: maps.len() as u32 * HEIGHT,
             depth_or_array_layers: 1,
         };
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -1347,7 +1443,7 @@ mod tests {
         let view = target.create_view(&Default::default());
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("colormap preview test readback"),
-            size: 1024 * names.len() as u64,
+            size: 1024 * u64::from(extent.height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1365,8 +1461,8 @@ mod tests {
                 })],
                 ..Default::default()
             });
-            for (index, pipeline) in pipelines.iter().enumerate() {
-                pass.set_viewport(0.0, index as f32, 256.0, 1.0, 0.0, 1.0);
+            for (index, (_, _, pipeline)) in maps.iter().enumerate() {
+                pass.set_viewport(0.0, (index as u32 * HEIGHT) as f32, 256.0, HEIGHT as f32, 0.0, 1.0);
                 pass.set_pipeline(pipeline);
                 pass.draw(0..3, 0..1);
             }
@@ -1390,19 +1486,52 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let pixels = slice.get_mapped_range().unwrap();
-        for (name, row) in names.iter().zip(pixels.chunks_exact(1024)) {
-            assert!(row.chunks_exact(4).all(|pixel| pixel[3] == 255), "{name}: opaque preview");
+        let mut rgb_bars = std::collections::HashMap::new();
+        for ((name, is_mono, _), bar) in maps.iter().zip(pixels.chunks_exact(1024 * HEIGHT as usize)) {
+            assert!(bar.chunks_exact(4).all(|pixel| pixel[3] == 255), "{name}: opaque preview");
+            let row = &bar[..1024];
+            if !is_mono {
+                assert!(bar.chunks_exact(1024).all(|line| line == row), "{name}: horizontal hue ramp");
+                rgb_bars.insert(name.as_str(), row);
+                // The full-value hue ramp has length >= 1 everywhere.
+                if name == "magnitude" {
+                    assert!(row.iter().all(|&v| v == 255));
+                    continue;
+                }
+            }
             // Cyclic maps such as twilight can have identical endpoints.
             assert!(
                 row.chunks_exact(4).any(|pixel| pixel[..3] != row[..3]),
                 "{name}: varying reference colors"
             );
-            if name == "gray" || name == "invalid_viz" {
+            if *is_mono && (name == "gray" || name == "invalid_viz") {
                 for (index, pixel) in row.chunks_exact(4).enumerate() {
                     assert_eq!(pixel, &[index as u8, index as u8, index as u8, 255]);
                 }
             }
         }
+        let rgb = rgb_bars["rgb"];
+        // Nearest pixel centers to each 60-degree hue boundary, including the wrap back to red.
+        let hues = [
+            [255, 0, 0],
+            [255, 255, 0],
+            [0, 255, 0],
+            [0, 255, 255],
+            [0, 0, 255],
+            [255, 0, 255],
+            [255, 0, 0],
+        ];
+        for (x, expected) in [0, 42, 85, 128, 170, 213, 255].into_iter().zip(hues) {
+            let pixel = &rgb[x * 4..x * 4 + 3];
+            assert!(
+                pixel.iter().zip(expected).all(|(v, ref_v)| v.abs_diff(ref_v) <= 3),
+                "hue at {x}: {pixel:?}"
+            );
+        }
+        for (a, b) in rgb.chunks_exact(4).zip(rgb_bars["bgr"].chunks_exact(4)) {
+            assert_eq!([a[0], a[1], a[2]], [b[2], b[1], b[0]]);
+        }
+        assert!(rgb_bars["normal"] != rgb_bars["normal_xzy"]);
         drop(pixels);
         readback.unmap();
     }
