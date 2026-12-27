@@ -5,10 +5,10 @@ use crate::res::{COLOR_LABEL_PALETTE, RGB_CHANNEL_LABEL_COLORS};
 const CHANNELS: &[&str] = &["R", "G", "B", "A"];
 
 const CHANNEL_TOOLTIPS: &[&str] = &[
-    "Show/hide Red channel",
-    "Show/hide Green channel",
-    "Show/hide Blue channel",
-    "Show/hide Alpha channel",
+    "Toggle the red channel.",
+    "Toggle the green channel.",
+    "Toggle the blue channel.",
+    "Toggle the alpha channel.",
 ];
 
 fn color_label(ui: &egui::Ui) -> egui::WidgetText {

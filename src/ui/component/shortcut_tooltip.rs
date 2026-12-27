@@ -24,8 +24,12 @@ fn shortcut_label(text: String) -> egui::RichText {
 
 /// Draw a non-interactive shortcut badge, including platform-specific modifiers.
 pub fn shortcut_key(ui: &mut Ui, shortcut: KeyboardShortcut) {
+    shortcut_key_text(ui, shortcut_text(shortcut));
+}
+
+fn shortcut_key_text(ui: &mut Ui, text: String) {
     shortcut_frame(ui).show(ui, |ui| {
-        ui.label(shortcut_label(shortcut_text(shortcut)));
+        ui.label(shortcut_label(text));
     });
 }
 
@@ -46,11 +50,15 @@ pub fn menu_button_with_hint<'a>(ui: &Ui, label: impl egui::IntoAtoms<'a>, hint:
 
 /// A tooltip row that can also be composed into a multi-line tooltip.
 pub fn shortcut_hint(ui: &mut Ui, description: impl Into<WidgetText>, shortcut: Option<KeyboardShortcut>) {
+    shortcut_hint_text(ui, description, shortcut.map(shortcut_text));
+}
+
+pub fn shortcut_hint_text(ui: &mut Ui, description: impl Into<WidgetText>, hint: Option<String>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(description);
-        if let Some(shortcut) = shortcut {
-            shortcut_key(ui, shortcut);
+        if let Some(text) = hint {
+            shortcut_key_text(ui, text);
         }
     });
 }

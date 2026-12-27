@@ -281,7 +281,7 @@ impl UiExt for Ui {
         } else {
             self.style().visuals.text_color()
         };
-        let hover_text = description.map_or_else(|| name.to_owned(), |description| format!("{name} ({description})"));
+        let hover_text = description.unwrap_or(name);
         let image_button = egui::Button::image(icon.into().tint(tint_color));
         let resp = self.add(image_button);
         if resp.clicked() {

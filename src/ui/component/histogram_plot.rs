@@ -73,7 +73,8 @@ impl HistogramPanel {
             if image.is_none() {
                 ui.disable();
             }
-            ui.label("Range");
+            let range_tip = "Set the range of pixel values to include.";
+            ui.label("Range").on_hover_text(range_tip);
             egui::ComboBox::from_id_salt("histogram_range")
                 .selected_text(match self.mode {
                     RangeMode::Unit => standard_range_label.as_str(),
@@ -86,7 +87,9 @@ impl HistogramPanel {
                     ui.selectable_value(&mut self.mode, RangeMode::Unit, &standard_range_label);
                     ui.selectable_value(&mut self.mode, RangeMode::Data, "Full data range");
                     ui.selectable_value(&mut self.mode, RangeMode::Custom, "Custom");
-                });
+                })
+                .response
+                .on_hover_text(range_tip);
         });
         if self.mode == RangeMode::Custom {
             ui.horizontal(|ui| {
@@ -178,7 +181,9 @@ impl HistogramPanel {
                         }
                         ui.separator();
                         ui.small(format!("% of all {} pixels per channel", histogram.pixels));
-                    });
+                    })
+                    .response
+                    .on_hover_text("Show excluded pixel counts per channel.");
                 });
             });
         });

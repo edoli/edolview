@@ -68,7 +68,6 @@ pub(in crate::ui) fn display_controls_ui(
                     scale_mode_icon(icons, &ctx, mode),
                     scale_mode_name(mode),
                 ))
-                .on_hover_text(scale_mode_name(mode))
                 .clicked()
             {
                 let before = options(*scale_mode, *auto_minmax);
@@ -141,7 +140,7 @@ pub(in crate::ui) fn display_controls_ui(
 
             // Swap min/max button
             if columns[1]
-                .add_enabled_ui(!locked, |ui| ui.button("↔").on_hover_text("Switch min/max"))
+                .add_enabled_ui(!locked, |ui| ui.button("↔").on_hover_text("Swap minimum and maximum."))
                 .inner
                 .clicked()
             {
@@ -181,9 +180,9 @@ pub(in crate::ui) fn display_controls_ui(
 
             // Auto min/max toggle
             let auto_tip = if normalize_enabled {
-                "Use min / max values of image for normalization"
+                "Auto Min/Max (Use the image minimum and maximum for normalization)"
             } else {
-                "Auto min/max disabled for Inverse/Log modes"
+                "Auto Min/Max is unavailable in Inverse and Log modes."
             };
             columns[4].add_enabled_ui(normalize_enabled, |ui| {
                 let before = options(*scale_mode, *auto_minmax);

@@ -35,9 +35,9 @@ use crate::{
             channel_label, channel_toggle_ui, display_controls_ui, draw_multi_line_plot,
             egui_ext::{ComboBoxExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
-            show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, ColormapPreviews, CopyExport,
-            ExportAction, HistogramPanel, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt, SIDEBAR_GROUP_GAP,
-            SIDEBAR_TITLE_SIZE,
+            shortcut_hint_text, show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, ColormapPreviews,
+            CopyExport, ExportAction, HistogramPanel, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
+            SIDEBAR_GROUP_GAP, SIDEBAR_TITLE_SIZE,
         },
         fonts::{apply_fallback_fonts, spawn_fallback_font_loader, LoadedFallbackFonts},
         ImageViewer,
@@ -104,6 +104,11 @@ impl egui::plugin::Plugin for MarqueeEscapeFilter {
             _ => true,
         });
     }
+}
+
+fn secondary_click_hint() -> String {
+    let modifiers = crate::res::MODIFIER_NAMES.format(&crate::res::ASSET_SECONDARY_CLICK_MODIFIERS, crate::res::IS_MAC);
+    format!("{modifiers}{}Click", crate::res::MODIFIER_NAMES.concat)
 }
 
 fn statistics_value_text(ui: &egui::Ui, value: f64, width: f32) -> String {
@@ -1156,8 +1161,7 @@ impl ViewerApp {
                 ui.label(
                     egui::RichText::new(format!("Current version: v{}", crate::update::current_version()))
                         .color(ui.visuals().weak_text_color()),
-                )
-                .on_hover_text("Current version");
+                );
 
                 ui.add_space(12.0);
                 ui.separator();
@@ -1218,8 +1222,7 @@ impl ViewerApp {
 
                 ui.checkbox(&mut self.state.copy_use_original_size, "Copy at original size")
                     .on_hover_ui(|ui| {
-                        shortcut_hint(ui, "Copy at original size", Some(crate::res::COPY_SC));
-                        ui.label("When enabled, copies marquee at image pixel size (ignores zoom).");
+                        shortcut_hint(ui, "Ignore zoom when copying the image or selection.", Some(crate::res::COPY_SC));
                     });
 
                 let precompute_changed = ui
@@ -1228,7 +1231,7 @@ impl ViewerApp {
                         "Precompute integral table for mean calculation",
                     )
                     .on_hover_text(
-                        "Keeps marquee mean and plot queries fast after loading, but uses 8 bytes per channel for every image pixel. Disable it to minimize CPU memory; mean queries then run on the GPU.",
+                        "Speed up mean calculations using 8 bytes per pixel per channel.\nTurn off to calculate means on the GPU.",
                     )
                     .changed();
                 if precompute_changed {
@@ -2075,7 +2078,7 @@ impl eframe::App for ViewerApp {
                         .auto_shrink([false, true]);
                     sections.show(ui, |ui| {
                         ui.spacing_mut().slider_rail_height = 4.0;
-                        sidebar_section(ui, "View Settings", true, |ui| {
+                        let (view_header, _) = sidebar_section(ui, "View Settings", true, |ui| {
                             let channels = self.state.asset.as_ref().map(|a| a.image().spec().channels).unwrap_or(0);
                             let is_mono = self.state.channel_index != -1 || channels == 1;
                             let show_alpha = !is_mono && !self.state.is_diff();
@@ -2113,7 +2116,7 @@ impl eframe::App for ViewerApp {
                                         }))
                                         .combo_i32_with(ui, &mut self.state.channel_index, &channel_values, |ui, v| channel_label(ui, v, channels))
                                         .response
-                                        .on_hover_text("Channel to display");
+                                        .on_hover_text("Select a channel. Scroll to switch.");
                                 });
 
                                 let colormap_combo = egui::ComboBox::from_id_salt(if is_mono { "colormap_mono" } else { "colormap_rgb" })
@@ -2122,7 +2125,7 @@ impl eframe::App for ViewerApp {
                                 let previous_colormap = colormap.clone();
                                 previews.show(colormap_ui, colormap_combo, colormap, names, &mut open_custom_colormap)
                                     .response
-                                    .on_hover_text("Colormap");
+                                    .on_hover_text("Select a colormap. Scroll to switch.");
                                 if *colormap != previous_colormap {
                                     self.edit_history.record(
                                         EditValue::Colormap { mono: is_mono, name: previous_colormap },
@@ -2133,7 +2136,7 @@ impl eframe::App for ViewerApp {
                                 if show_alpha {
                                     let alpha = &mut self.state.shader_params.use_alpha;
                                     let before = *alpha;
-                                    alpha_ui.checkbox(alpha, "Alpha");
+                                    alpha_ui.checkbox(alpha, "Alpha").on_hover_text("Use the alpha channel for transparency.");
                                     self.edit_history.record(EditValue::Alpha(before), EditValue::Alpha(*alpha));
                                 }
                             });
@@ -2144,7 +2147,8 @@ impl eframe::App for ViewerApp {
                             ui.add_space(SIDEBAR_GROUP_GAP);
                             let per_channel = &mut self.state.shader_params.use_per_channel;
                             let before = *per_channel;
-                            ui.checkbox(per_channel, "Per-channel controls");
+                            ui.checkbox(per_channel, "Per-channel controls")
+                                .on_hover_text("Adjust the display range for each channel independently.");
                             self.edit_history.record(EditValue::PerChannel(before), EditValue::PerChannel(*per_channel));
 
                             if let Some(asset) = &self.state.asset {
@@ -2352,19 +2356,19 @@ impl eframe::App for ViewerApp {
                                                 &mut self.plot_dim,
                                                 PlotDim::Auto,
                                                 self.icons.get_reduce_auto(&ctx),
-                                                "Auto (Mean Shorter Side)",
+                                                "Average along the shorter axis.",
                                             );
                                             ui.radio_icon(
                                                 &mut self.plot_dim,
                                                 PlotDim::Column,
                                                 self.icons.get_reduce_column(&ctx),
-                                                "Mean Column",
+                                                "Average each column.",
                                             );
                                             ui.radio_icon(
                                                 &mut self.plot_dim,
                                                 PlotDim::Row,
                                                 self.icons.get_reduce_row(&ctx),
-                                                "Mean Row",
+                                                "Average each row.",
                                             );
                                         });
 
@@ -2383,6 +2387,8 @@ impl eframe::App for ViewerApp {
                                 );
                             }
                         });
+
+                        view_header.on_hover_text("Adjust how the image is displayed.");
 
                         sidebar_divider(ui, panel_frame);
                         let (histogram_header, _) = sidebar_section(ui, "Histogram", false, |ui| {
@@ -2483,7 +2489,7 @@ impl eframe::App for ViewerApp {
                         if self.show_statistics && !was_open {
                             self.update_statistics();
                         }
-                        statistics_header.on_hover_text("Show per-channel min/max, variance and standard deviation for the selection, or the full image if no selection. NaN and infinity are excluded. Comparison metrics are also shown when comparing images.");
+                        statistics_header.on_hover_text("Show per-channel statistics for the selection or full image.");
 
                         if self.state.is_comparison() {
                             sidebar_divider(ui, panel_frame);
@@ -2531,8 +2537,9 @@ impl eframe::App for ViewerApp {
                     self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Image List").size(SIDEBAR_TITLE_SIZE)).on_hover_ui(|ui| {
-                            shortcut_hint(ui, "Previous asset", Some(crate::res::NAVIGATE_ASSET_PREV));
-                            shortcut_hint(ui, "Next asset", Some(crate::res::NAVIGATE_ASSET_NEXT));
+                            shortcut_hint(ui, "Previous image", Some(crate::res::NAVIGATE_ASSET_PREV));
+                            shortcut_hint(ui, "Next image", Some(crate::res::NAVIGATE_ASSET_NEXT));
+                            shortcut_hint_text(ui, "Compare with another image", Some(secondary_click_hint()));
                         });
                         if self.asset_list_selection.len() > 0 {
                             ui.label(
@@ -2542,7 +2549,7 @@ impl eframe::App for ViewerApp {
                             );
                         }
                         ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
-                            ui.button("Clear").clicked().then(|| {
+                            ui.button("Clear").on_hover_text("Remove all images from the list.").clicked().then(|| {
                                 self.state.assets.clear();
                                 self.state.clear_asset();
                                 self.asset_list_selection.clear();
@@ -2704,12 +2711,7 @@ impl eframe::App for ViewerApp {
                                         let secondary_button = if is_secondary {
                                             egui::Button::new(secondary_label)
                                         } else {
-                                            let modifiers = crate::res::MODIFIER_NAMES.format(
-                                                &crate::res::ASSET_SECONDARY_CLICK_MODIFIERS,
-                                                crate::res::IS_MAC,
-                                            );
-                                            let hint = format!("{modifiers}{}Click", crate::res::MODIFIER_NAMES.concat);
-                                            menu_button_with_hint(ui, secondary_label, hint)
+                                            menu_button_with_hint(ui, secondary_label, secondary_click_hint())
                                         };
                                         if ui.add(secondary_button).clicked() {
                                             if is_secondary {

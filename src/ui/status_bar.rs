@@ -117,7 +117,7 @@ impl StatusBar {
                                             &mut state.marquee_rect,
                                             &mut self.last_marquee_rect,
                                         )
-                                        .on_hover_text("Selected marquee rectangle bounds (x, y, width, height)");
+                                        .on_hover_text("Selection bounds (x, y, width, height)");
                                     let row_heights = (cursor_response.rect.height(), response.rect.height());
                                     response.context_menu(|ui| {
                                         if ui.button("Copy Numpy Indexing").clicked() {
@@ -229,12 +229,8 @@ fn marquee_angle(rect: Recti, unit: crate::settings::AngleDisplayUnit) -> Option
 
 fn marquee_angle_tooltip(unit: crate::settings::AngleDisplayUnit) -> &'static str {
     match unit {
-        crate::settings::AngleDisplayUnit::Degrees => {
-            "Arc tan of marquee aspect ratio (height / width), shown in degrees."
-        }
-        crate::settings::AngleDisplayUnit::Radians => {
-            "Arc tan of marquee aspect ratio (height / width), shown in radians."
-        }
+        crate::settings::AngleDisplayUnit::Degrees => "Selection angle in degrees (arctan of height / width).",
+        crate::settings::AngleDisplayUnit::Radians => "Selection angle in radians (arctan of height / width).",
     }
 }
 

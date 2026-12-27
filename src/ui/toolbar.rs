@@ -96,7 +96,7 @@ impl Toolbar<'_> {
                 ui.indicator_icon(
                     state.socket_state.is_socket_receiving.load(Ordering::Relaxed),
                     icons.get_downloading(&ctx),
-                    "Image Receiving",
+                    "Receiving image data",
                 );
                 // Both states paint into the same slot so loading never shifts the toolbar.
                 let (loading_rect, loading_response) = ui.allocate_exact_size(
@@ -348,7 +348,7 @@ fn view_controls(ui: &mut egui::Ui, icons: &Icons, state: &AppState, viewer: &mu
         ui,
         icons.get_fit_view(&ctx),
         "Fit",
-        "Fit image or marquee to view",
+        "Fit the image or selection to the view.",
         None,
         in_menu,
     )
@@ -357,7 +357,7 @@ fn view_controls(ui: &mut egui::Ui, icons: &Icons, state: &AppState, viewer: &mu
         ui,
         icons.get_center_view(&ctx),
         "Center",
-        "Center image or marquee in view",
+        "Center the image or selection in the view.",
         None,
         in_menu,
     )
@@ -392,7 +392,7 @@ fn view_settings(ui: &mut egui::Ui, icons: &Icons, state: &mut AppState, in_menu
             &mut state.is_show_pixel_value,
             icons.get_show_pixel_value(&ctx),
             "Show Pixel Value",
-            Some("Zoom in to see values"),
+            Some("Show Pixel Value (Zoom in to see values)"),
         ),
         (
             &mut state.is_show_crosshair,
@@ -404,16 +404,18 @@ fn view_settings(ui: &mut egui::Ui, icons: &Icons, state: &mut AppState, in_menu
             &mut state.is_show_minimap,
             icons.get_show_minimap(&ctx),
             "Show Minimap",
-            Some("Current visible region"),
+            Some("Show the visible region on a minimap."),
         ),
     ] {
         if in_menu {
-            if ui
-                .add(egui::Button::image_and_text(icon.tint(ui.visuals().text_color()), name).selected(*selected))
-                .clicked()
-            {
+            let response =
+                ui.add(egui::Button::image_and_text(icon.tint(ui.visuals().text_color()), name).selected(*selected));
+            if response.clicked() {
                 *selected = !*selected;
                 ui.close();
+            }
+            if let Some(tip) = description {
+                response.on_hover_text(tip);
             }
         } else {
             ui.toggle_icon(selected, icon, name, description, None);
