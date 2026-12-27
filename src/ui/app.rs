@@ -35,8 +35,8 @@ use crate::{
             channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
             egui_ext::{ComboBoxExt, ResponseExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
-            show_roi_window, sidebar_slider, CopyExport, ExportAction, HistogramPanel, MonoColormapPreviews,
-            RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
+            show_roi_window, sidebar_section, sidebar_slider, CopyExport, ExportAction, HistogramPanel,
+            MonoColormapPreviews, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
         },
         fonts::{apply_fallback_fonts, spawn_fallback_font_loader, LoadedFallbackFonts},
         ImageViewer,
@@ -195,19 +195,6 @@ fn statistics_overlay_toggle(
     response
 }
 
-fn show_view_settings_section(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let title = egui::RichText::new("View Settings").heading().color(ui.visuals().text_color());
-    egui::CollapsingHeader::new(title).default_open(true).show_unindented(ui, |ui| {
-        // Reserve space for the independently scrolling image list.
-        let settings_height = (ui.available_height() - 100.0).max(140.0);
-        egui::ScrollArea::vertical()
-            .id_salt("view_settings_scroll")
-            .max_height(settings_height)
-            .auto_shrink([false, true])
-            .show(ui, add_contents);
-    });
-}
-
 pub struct ViewerApp {
     state: AppState,
     viewer: ImageViewer,
@@ -235,7 +222,6 @@ pub struct ViewerApp {
     show_plot_channels: [bool; 4],
     plot_percentiles: [f64; 2],
 
-    show_histogram: bool,
     show_histogram_channels: [bool; 4],
     histogram_panel: HistogramPanel,
 
@@ -384,7 +370,6 @@ impl ViewerApp {
             show_plot_channels: [true, true, true, false],
             plot_percentiles: [0.0, 100.0],
 
-            show_histogram: false,
             show_histogram_channels: [true, true, true, false],
             histogram_panel: HistogramPanel::default(),
 
@@ -2079,11 +2064,15 @@ impl eframe::App for ViewerApp {
                 .frame(panel_frame)
                 .show(ui, |ui| {
                     ui.set_style(original_style.clone());
-                    show_view_settings_section(
-                        ui,
-                        |ui| {
-                            ui.style_mut().spacing.slider_rail_height = 4.0;
-
+                    // Keep the controls together while the image list scrolls independently.
+                    let sections_height = (ui.available_height() - 100.0).max(140.0);
+                    let sections = egui::ScrollArea::vertical()
+                        .id_salt("sidebar_sections")
+                        .max_height(sections_height)
+                        .auto_shrink([false, true]);
+                    sections.show(ui, |ui| {
+                        ui.spacing_mut().slider_rail_height = 4.0;
+                        sidebar_section(ui, "View Settings", true, |ui| {
                             let channels = self.state.asset.as_ref().map(|a| a.image().spec().channels).unwrap_or(0);
                             let is_mono = self.state.channel_index != -1 || channels == 1;
 
@@ -2424,159 +2413,153 @@ impl eframe::App for ViewerApp {
                                     },
                                 );
                             }
+                        });
 
-                            ui.separator();
-
-                            ui.checkbox(&mut self.show_histogram, "Show Histogram")
-                                .on_hover_text("Show the histogram of the current image.");
-
-                            if self.show_histogram {
-                                let image = self.state.asset.as_ref().map(|asset| asset.image());
-                                match self.histogram_panel.show(ui, image, &mut self.show_histogram_channels, &mut self.edit_history) {
-                                    Ok(Some(export)) => self.handle_export_action(export),
-                                    Ok(None) => {},
-                                    Err(error) => {
-                                        eprintln!("Histogram failed: {error}");
-                                        self.toasts.add_error(format!("Histogram failed: {error}"));
-                                    }
+                        let (histogram_header, _) = sidebar_section(ui, "Histogram", false, |ui| {
+                            let image = self.state.asset.as_ref().map(|asset| asset.image());
+                            match self.histogram_panel.show(ui, image, &mut self.show_histogram_channels, &mut self.edit_history) {
+                                Ok(Some(export)) => self.handle_export_action(export),
+                                Ok(None) => {},
+                                Err(error) => {
+                                    eprintln!("Histogram failed: {error}");
+                                    self.toasts.add_error(format!("Histogram failed: {error}"));
                                 }
                             }
+                        });
+                        histogram_header.on_hover_text("Show the histogram of the current image.");
 
-                            ui.separator();
-
-                            if ui
-                                .checkbox(&mut self.show_statistics, "Show Statistics")
-                                .on_hover_text("Show per-channel min/max, variance and standard deviation for the selection, or the full image if no selection. NaN and infinity are excluded. Comparison metrics are also shown when comparing images.")
-                                .clicked()
-                                && self.show_statistics {
-                                self.update_statistics();
+                        let (statistics_header, statistics_open) = sidebar_section(ui, "Image statistics", false, |ui| {
+                            if self.state.asset.is_none() {
+                                ui.label("No data to display.");
+                                return;
                             }
+                            let min_values = &self.state.statistics.min_max.value.min;
+                            let max_values = &self.state.statistics.min_max.value.max;
+                            let variance_values = &self.state.statistics.min_max.value.variance;
+                            let std_dev_values = &self.state.statistics.min_max.value.std_dev;
+                            let num_channels = min_values.len().min(max_values.len()).min(4);
 
-                            if self.show_statistics {
-                                let min_values = &self.state.statistics.min_max.value.min;
-                                let max_values = &self.state.statistics.min_max.value.max;
-                                let variance_values = &self.state.statistics.min_max.value.variance;
-                                let std_dev_values = &self.state.statistics.min_max.value.std_dev;
-                                let num_channels = min_values.len().min(max_values.len()).min(4);
+                            if num_channels > 0 {
+                                let gap = 4.0;
+                                let label_width = 32.0;
+                                let value_width = ((ui.available_width() - label_width - gap * num_channels as f32)
+                                    / num_channels as f32).max(0.0);
+                                egui::Grid::new("statistics_min_max_grid")
+                                    .num_columns(num_channels + 1)
+                                    .min_col_width(0.0)
+                                    .max_col_width(value_width.max(label_width))
+                                    .spacing(vec2(gap, 2.0))
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        ui.label("Min:").on_hover_text("Minimum value per channel.");
+                                        for (i, &min_value) in min_values.iter().take(num_channels).enumerate() {
+                                            statistics_overlay_toggle(
+                                                ui,
+                                                &mut self.show_statistics_min_overlay_channels[i],
+                                                min_value,
+                                                STATISTICS_MIN_TOGGLE_FILL,
+                                                "Highlight pixels matching this minimum value.".to_owned(),
+                                                value_width,
+                                            );
+                                        }
+                                        ui.end_row();
 
-                                if num_channels > 0 {
-                                    let gap = 4.0;
-                                    let label_width = 32.0;
-                                    let value_width = ((ui.available_width() - label_width - gap * num_channels as f32)
-                                        / num_channels as f32).max(0.0);
-                                    egui::Grid::new("statistics_min_max_grid")
-                                        .num_columns(num_channels + 1)
-                                        .min_col_width(0.0)
-                                        .max_col_width(value_width.max(label_width))
-                                        .spacing(vec2(gap, 2.0))
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            ui.label("Min:").on_hover_text("Minimum value per channel.");
-                                            for (i, &min_value) in min_values.iter().take(num_channels).enumerate() {
-                                                statistics_overlay_toggle(
-                                                    ui,
-                                                    &mut self.show_statistics_min_overlay_channels[i],
-                                                    min_value,
-                                                    STATISTICS_MIN_TOGGLE_FILL,
-                                                    "Highlight pixels matching this minimum value.".to_owned(),
-                                                    value_width,
-                                                );
-                                            }
-                                            ui.end_row();
+                                        ui.label("Max:").on_hover_text("Maximum value per channel.");
+                                        for (i, &max_value) in max_values.iter().take(num_channels).enumerate() {
+                                            statistics_overlay_toggle(
+                                                ui,
+                                                &mut self.show_statistics_max_overlay_channels[i],
+                                                max_value,
+                                                STATISTICS_MAX_TOGGLE_FILL,
+                                                "Highlight pixels matching this maximum value.".to_owned(),
+                                                value_width,
+                                            );
+                                        }
+                                        ui.end_row();
 
-                                            ui.label("Max:").on_hover_text("Maximum value per channel.");
-                                            for (i, &max_value) in max_values.iter().take(num_channels).enumerate() {
-                                                statistics_overlay_toggle(
-                                                    ui,
-                                                    &mut self.show_statistics_max_overlay_channels[i],
-                                                    max_value,
-                                                    STATISTICS_MAX_TOGGLE_FILL,
-                                                    "Highlight pixels matching this maximum value.".to_owned(),
-                                                    value_width,
-                                                );
-                                            }
-                                            ui.end_row();
-
-                                            for (label, values, tooltip) in [
-                                                ("Var:", variance_values, "Variance per channel."),
-                                                ("Std:", std_dev_values, "Standard deviation per channel."),
-                                            ] {
-                                                ui.add(egui::Label::new(label).extend()).on_hover_text(tooltip);
-                                                for &value in values.iter().take(num_channels) {
-                                                    statistics_value_label(ui, value, Some(value_width));
-                                                }
-                                                ui.end_row();
-                                            }
-                                        });
-                                }
-
-                                if self.state.is_comparison() {
-                                    egui::Grid::new("statistics_metrics_grid").num_columns(2).striped(true).show(ui, |ui| {
-                                        for (label, value, tooltip) in [
-                                            ("RMSE:", self.state.statistics.psnr_rmse.value.rmse, "Root mean square error."),
-                                            ("PSNR:", self.state.statistics.psnr_rmse.value.psnr, "Peak signal-to-noise ratio."),
+                                        for (label, values, tooltip) in [
+                                            ("Var:", variance_values, "Variance per channel."),
+                                            ("Std:", std_dev_values, "Standard deviation per channel."),
                                         ] {
-                                            ui.label(label).on_hover_text(tooltip);
-                                            statistics_value_label(ui, value, None);
+                                            ui.add(egui::Label::new(label).extend()).on_hover_text(tooltip);
+                                            for &value in values.iter().take(num_channels) {
+                                                statistics_value_label(ui, value, Some(value_width));
+                                            }
                                             ui.end_row();
                                         }
-
-                                        // ui.label("SSIM:");
-                                        // ui.label(format!("{:.4}", self.state.statistics.ssim));
-                                        // ui.end_row();
                                     });
-                                }
                             }
-
-                            ui.separator();
 
                             if self.state.is_comparison() {
-                                ui.heading("Comparison");
-                                let previous_comparison_mode = self.state.comparison_mode;
-                                let mut comparison_mode_changed = false;
-                                let mut comparison_changed = false;
-                                ui.horizontal(|ui| {
-                                    comparison_mode_changed |= ui
-                                        .radio_value(&mut self.state.comparison_mode, ComparisonMode::Diff, "Diff")
-                                        .on_hover_text("Show the pixel-wise difference: primary - secondary.")
-                                        .changed();
-                                    comparison_mode_changed |= ui
-                                        .radio_value(&mut self.state.comparison_mode, ComparisonMode::Blend, "Blend")
-                                        .on_hover_text("Blend the primary and secondary images.")
-                                        .changed();
-                                    comparison_mode_changed |= ui
-                                        .radio_value(&mut self.state.comparison_mode, ComparisonMode::Split, "Split")
-                                        .on_hover_text("Show the primary and secondary images side by side with synchronized pan and zoom.")
-                                        .changed();
+                                egui::Grid::new("statistics_metrics_grid").num_columns(2).striped(true).show(ui, |ui| {
+                                    for (label, value, tooltip) in [
+                                        ("RMSE:", self.state.statistics.psnr_rmse.value.rmse, "Root mean square error."),
+                                        ("PSNR:", self.state.statistics.psnr_rmse.value.psnr, "Peak signal-to-noise ratio."),
+                                    ] {
+                                        ui.label(label).on_hover_text(tooltip);
+                                        statistics_value_label(ui, value, None);
+                                        ui.end_row();
+                                    }
+
+                                    // ui.label("SSIM:");
+                                    // ui.label(format!("{:.4}", self.state.statistics.ssim));
+                                    // ui.end_row();
                                 });
-                                comparison_changed |= comparison_mode_changed;
-                                if self.state.comparison_mode == ComparisonMode::Blend {
-                                    comparison_changed |= sidebar_slider(
-                                        ui, &mut self.state.comparison_blend, 0.0..=1.0, AppState::DEFAULT_COMPARISON_BLEND, "Blend", false,
-                                    )
-                                    .on_hover_text("Mix the primary (0) and secondary (1) images.")
+                            }
+                        });
+                        let was_open = self.show_statistics;
+                        self.show_statistics = statistics_open;
+                        if self.show_statistics && !was_open {
+                            self.update_statistics();
+                        }
+                        statistics_header.on_hover_text("Show per-channel min/max, variance and standard deviation for the selection, or the full image if no selection. NaN and infinity are excluded. Comparison metrics are also shown when comparing images.");
+
+                        ui.separator();
+                        if self.state.is_comparison() {
+                            ui.heading("Comparison");
+                            let previous_comparison_mode = self.state.comparison_mode;
+                            let mut comparison_mode_changed = false;
+                            let mut comparison_changed = false;
+                            ui.horizontal(|ui| {
+                                comparison_mode_changed |= ui
+                                    .radio_value(&mut self.state.comparison_mode, ComparisonMode::Diff, "Diff")
+                                    .on_hover_text("Show the pixel-wise difference: primary - secondary.")
                                     .changed();
-                                }
-                                if comparison_changed {
-                                    self.state.update_asset();
-                                    if comparison_mode_changed
-                                        && previous_comparison_mode != ComparisonMode::Split
-                                        && self.state.comparison_mode == ComparisonMode::Split
-                                    {
-                                        if let Some(asset) = self.state.asset_primary.as_ref() {
-                                            let spec = asset.image().spec();
-                                            self.viewer.fit_split(spec.width, spec.height);
-                                        }
+                                comparison_mode_changed |= ui
+                                    .radio_value(&mut self.state.comparison_mode, ComparisonMode::Blend, "Blend")
+                                    .on_hover_text("Blend the primary and secondary images.")
+                                    .changed();
+                                comparison_mode_changed |= ui
+                                    .radio_value(&mut self.state.comparison_mode, ComparisonMode::Split, "Split")
+                                    .on_hover_text("Show the primary and secondary images side by side with synchronized pan and zoom.")
+                                    .changed();
+                            });
+                            comparison_changed |= comparison_mode_changed;
+                            if self.state.comparison_mode == ComparisonMode::Blend {
+                                comparison_changed |= sidebar_slider(
+                                    ui, &mut self.state.comparison_blend, 0.0..=1.0, AppState::DEFAULT_COMPARISON_BLEND, "Blend", false,
+                                )
+                                .on_hover_text("Mix the primary (0) and secondary (1) images.")
+                                .changed();
+                            }
+                            if comparison_changed {
+                                self.state.update_asset();
+                                if comparison_mode_changed
+                                    && previous_comparison_mode != ComparisonMode::Split
+                                    && self.state.comparison_mode == ComparisonMode::Split
+                                {
+                                    if let Some(asset) = self.state.asset_primary.as_ref() {
+                                        let spec = asset.image().spec();
+                                        self.viewer.fit_split(spec.width, spec.height);
                                     }
                                 }
-                                ui.separator();
                             }
-
-                        },
-                    );
+                            ui.separator();
+                        }
+                    });
                     self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
                     ui.horizontal(|ui| {
-                        ui.heading("Image List").on_hover_ui(|ui| {
+                        ui.label(egui::RichText::new("Image List").size(15.0)).on_hover_ui(|ui| {
                             shortcut_hint(ui, "Previous asset", Some(crate::res::NAVIGATE_ASSET_PREV));
                             shortcut_hint(ui, "Next asset", Some(crate::res::NAVIGATE_ASSET_NEXT));
                         });

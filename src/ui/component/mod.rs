@@ -10,6 +10,7 @@ mod multi_line_plot;
 mod range_slider;
 mod roi_window;
 mod shortcut_tooltip;
+mod sidebar_section;
 mod toast;
 mod viewport_minimap;
 
@@ -24,5 +25,6 @@ pub use multi_line_plot::*;
 pub use range_slider::*;
 pub use roi_window::*;
 pub use shortcut_tooltip::*;
+pub use sidebar_section::*;
 pub use toast::*;
 pub use viewport_minimap::*;
