@@ -32,7 +32,7 @@ use crate::{
     },
     ui::{
         component::{
-            channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
+            channel_label, channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
             egui_ext::{ComboBoxExt, ResponseExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
             show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, CopyExport, ExportAction,
@@ -2100,20 +2100,12 @@ impl eframe::App for ViewerApp {
                                     egui::ComboBox::from_id_salt("channel_index")
                                         .width(ui.available_width())
                                         .truncate()
-                                        .combo_i32_with(ui, &mut self.state.channel_index, &channel_values, |v| match v {
-                                            -1 => {
-                                                if channels > 1 {
-                                                    "Color".to_string()
-                                                } else {
-                                                    "Mono".to_string()
-                                                }
-                                            }
-                                            0 => "Red".to_string(),
-                                            1 => "Green".to_string(),
-                                            2 => "Blue".to_string(),
-                                            3 => "Alpha".to_string(),
-                                            _ => format!("C{}", v),
-                                        })
+                                        .popup_style(egui::style::StyleModifier::new(|style| {
+                                            // Keep selection neutral behind colored labels.
+                                            style.visuals.selection.bg_fill = style.visuals.widgets.inactive.weak_bg_fill;
+                                            style.visuals.selection.stroke = style.visuals.widgets.active.fg_stroke;
+                                        }))
+                                        .combo_i32_with(ui, &mut self.state.channel_index, &channel_values, |ui, v| channel_label(ui, v, channels))
                                         .response
                                         .on_hover_text("Channel to display");
                                 });

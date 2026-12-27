@@ -45,6 +45,14 @@ pub const RGB_CHANNEL_LABEL_COLORS: [Color32; 3] = [
     Color32::from_rgb(100, 160, 255),
 ];
 
+pub const COLOR_LABEL_PALETTE: [Color32; 5] = [
+    RGB_CHANNEL_LABEL_COLORS[0],
+    Color32::from_rgb(255, 178, 87),
+    RGB_CHANNEL_LABEL_COLORS[1],
+    Color32::from_rgb(91, 210, 218),
+    RGB_CHANNEL_LABEL_COLORS[2],
+];
+
 pub const HISTOGRAM_LABEL_COLORS: [Color32; 4] = [
     RGB_CHANNEL_LABEL_COLORS[0],
     RGB_CHANNEL_LABEL_COLORS[1],
