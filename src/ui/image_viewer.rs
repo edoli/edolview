@@ -685,7 +685,7 @@ impl ImageViewer {
                 let scale = self.zoom();
                 let position = self.pan;
 
-                let shader_params = app_state.shader_params.clone();
+                let shader_params = app_state.render_shader_params();
                 let channel_index = app_state.channel_index;
 
                 let is_mono = channel_index != -1 || spec.channels == 1;

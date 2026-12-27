@@ -251,6 +251,19 @@ impl AppState {
         }
     }
 
+    pub fn is_diff(&self) -> bool {
+        self.comparison_mode == ComparisonMode::Diff && self.is_comparison()
+    }
+
+    pub fn render_shader_params(&self) -> ShaderParams {
+        let mut params = self.shader_params.clone();
+        // The signed alpha difference is channel data, never opacity. Keep the user's preference.
+        if self.is_diff() {
+            params.use_alpha = false;
+        }
+        params
+    }
+
     pub fn update_asset(&mut self) {
         self.comparison_notice = None;
         if self.comparison_mode != ComparisonMode::Split || self.asset_secondary.is_none() {
@@ -436,6 +449,42 @@ impl AppState {
         if let Some(cur_path) = self.path.clone() {
             // Ensures index stays aligned if list changed.
             self.file_nav.select_index_for_path(&cur_path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ImageSpec, PixelType};
+
+    #[test]
+    fn diff_keeps_alpha_data_and_restores_the_opacity_preference() {
+        let rgba = |alpha| {
+            let spec = ImageSpec::new(1, 1, 4, PixelType::F32);
+            let image = ImageData::from_f32(spec, vec![1.0, 0.0, 0.0, alpha]).unwrap();
+            Arc::new(ClipboardAsset::new(image))
+        };
+        let mut state = AppState::empty();
+        state.set_primary_asset(rgba(0.25));
+        assert!(state.render_shader_params().use_alpha);
+        state.set_secondary_asset(Some(rgba(0.75)));
+
+        for preference in [true, false] {
+            state.shader_params.use_alpha = preference;
+            for mode in [ComparisonMode::Diff, ComparisonMode::Blend, ComparisonMode::Split] {
+                state.comparison_mode = mode;
+                state.update_asset();
+                assert_eq!(
+                    state.render_shader_params().use_alpha,
+                    preference && mode != ComparisonMode::Diff
+                );
+                assert_eq!(state.shader_params.use_alpha, preference);
+                if mode == ComparisonMode::Diff {
+                    let image = state.asset.as_ref().unwrap().image();
+                    assert_eq!(image.get_pixel_at(0, 0).unwrap()[3], -0.5);
+                }
+            }
         }
     }
 }

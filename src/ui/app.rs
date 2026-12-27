@@ -2078,6 +2078,7 @@ impl eframe::App for ViewerApp {
                         sidebar_section(ui, "View Settings", true, |ui| {
                             let channels = self.state.asset.as_ref().map(|a| a.image().spec().channels).unwrap_or(0);
                             let is_mono = self.state.channel_index != -1 || channels == 1;
+                            let show_alpha = !is_mono && !self.state.is_diff();
 
                             let (previews, names, colormap) = if is_mono {
                                 (&mut self.mono_colormap_previews, &self.state.colormap_mono_list, &mut self.state.colormap_mono)
@@ -2093,7 +2094,7 @@ impl eframe::App for ViewerApp {
 
                             // ComboBox widths are minimums. Bound each control to its own column
                             // so its natural text width cannot grow the panel on every frame.
-                            let sizes = [Size::exact(68.0), Size::remainder(1.0), Size::exact(if is_mono { 0.0 } else { 54.0 })];
+                            let sizes = [Size::exact(68.0), Size::remainder(1.0), Size::exact(if show_alpha { 54.0 } else { 0.0 })];
                             let mut open_custom_colormap = false;
                             ui.columns_sized(sizes, |[channel_ui, colormap_ui, alpha_ui]| {
                                 let channel_values: Vec<i32> = if channels > 1 {
@@ -2129,7 +2130,7 @@ impl eframe::App for ViewerApp {
                                     );
                                 }
 
-                                if !is_mono {
+                                if show_alpha {
                                     let alpha = &mut self.state.shader_params.use_alpha;
                                     let before = *alpha;
                                     alpha_ui.checkbox(alpha, "Alpha");
@@ -2493,7 +2494,7 @@ impl eframe::App for ViewerApp {
                             ui.horizontal(|ui| {
                                 comparison_mode_changed |= ui
                                     .radio_value(&mut self.state.comparison_mode, ComparisonMode::Diff, "Diff")
-                                    .on_hover_text("Show the pixel-wise difference: primary - secondary.")
+                                    .on_hover_text("Show primary minus secondary at full opacity. For RGBA images, select Alpha in the channel menu to view the alpha difference.")
                                     .changed();
                                 comparison_mode_changed |= ui
                                     .radio_value(&mut self.state.comparison_mode, ComparisonMode::Blend, "Blend")
