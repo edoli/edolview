@@ -1,4 +1,9 @@
-use std::{borrow::Cow, num::NonZeroU64, sync::Arc};
+use std::{
+    borrow::Cow,
+    num::{NonZeroU64, NonZeroUsize},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bytemuck::{Pod, Zeroable};
 use color_eyre::eyre::{eyre, Result};
@@ -6,6 +11,7 @@ use eframe::{
     egui::{self, Color32, Vec2},
     egui_wgpu::{self, wgpu},
 };
+use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -312,6 +318,22 @@ impl ExportReadback {
     }
 }
 
+// Keep all bundled maps hot, but bound GPU memory when users add custom maps.
+const COLORMAP_CACHE_CAPACITY: usize = 16;
+const FAILED_COLORMAP_RECHECK: Duration = Duration::from_secs(1);
+
+#[derive(Clone)]
+struct ImagePipelines {
+    display: wgpu::RenderPipeline,
+    export: wgpu::RenderPipeline,
+}
+
+struct ColormapFailure {
+    source: Option<String>,
+    message: String,
+    checked_at: Instant,
+}
+
 pub struct GpuRenderer {
     target_format: wgpu::TextureFormat,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -319,13 +341,15 @@ pub struct GpuRenderer {
     uniform_buffer: wgpu::Buffer,
     uniform_stride: u64,
     background_pipeline: wgpu::RenderPipeline,
-    image_pipeline: wgpu::RenderPipeline,
-    export_pipeline: wgpu::RenderPipeline,
+    image_vertex: wgpu::ShaderModule,
+    active: ImagePipelines,
+    // Key by mode and exact GLSL so edits and custom overrides take effect on reselection.
+    colormaps: LruCache<(bool, String), ImagePipelines>,
     primary: Option<GpuImage>,
     secondary: Option<GpuImage>,
     last_colormap: String,
     last_is_mono: bool,
-    last_error: Option<String>,
+    last_error: Option<ColormapFailure>,
 }
 
 impl GpuRenderer {
@@ -371,10 +395,14 @@ impl GpuRenderer {
             immediate_size: 0,
         });
         let background_pipeline = create_background_pipeline(device, &pipeline_layout, target_format);
-        let fragment_module = compile_fragment_module(device, "rgb", false)?;
-        let image_pipeline = create_image_pipeline(device, &pipeline_layout, target_format, &fragment_module);
-        let export_pipeline =
-            create_image_pipeline(device, &pipeline_layout, wgpu::TextureFormat::Rgba8Unorm, &fragment_module);
+        let image_vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("edolview image vertex shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("{PARAMS_WGSL}{COMMON_VERTEX_SHADER}"))),
+        });
+        let rgb = read_colormap("rgb", false)?;
+        let active = create_image_pipelines(device, &pipeline_layout, target_format, &image_vertex, &rgb, false)?;
+        let mut colormaps = LruCache::new(NonZeroUsize::new(COLORMAP_CACHE_CAPACITY).unwrap());
+        colormaps.put((false, rgb), active.clone());
         Ok(Self {
             target_format,
             bind_group_layout,
@@ -382,8 +410,9 @@ impl GpuRenderer {
             uniform_buffer,
             uniform_stride,
             background_pipeline,
-            image_pipeline,
-            export_pipeline,
+            image_vertex,
+            active,
+            colormaps,
             primary: None,
             secondary: None,
             last_colormap: "rgb".to_owned(),
@@ -421,24 +450,70 @@ impl GpuRenderer {
     }
 
     pub fn update_colormap(&mut self, device: &wgpu::Device, name: &str, is_mono: bool) {
+        self.select_colormap(device, name, is_mono, || read_colormap(name, is_mono));
+    }
+
+    fn select_colormap(
+        &mut self,
+        device: &wgpu::Device,
+        name: &str,
+        is_mono: bool,
+        read: impl FnOnce() -> Result<String>,
+    ) {
         if self.last_colormap == name && self.last_is_mono == is_mono {
+            let Some(failure) = &mut self.last_error else { return };
+            if failure.checked_at.elapsed() < FAILED_COLORMAP_RECHECK {
+                return;
+            }
+            failure.checked_at = Instant::now();
+        } else {
+            name.clone_into(&mut self.last_colormap);
+            self.last_is_mono = is_mono;
+            self.last_error = None;
+        }
+
+        let source = read();
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|failure| failure.source.as_ref() == source.as_ref().ok())
+        {
             return;
         }
-        match compile_fragment_module(device, name, is_mono) {
-            Ok(module) => {
-                self.image_pipeline = create_image_pipeline(device, &self.pipeline_layout, self.target_format, &module);
-                self.export_pipeline =
-                    create_image_pipeline(device, &self.pipeline_layout, wgpu::TextureFormat::Rgba8Unorm, &module);
-                self.last_colormap = name.to_owned();
-                self.last_is_mono = is_mono;
-                self.last_error = None;
+        self.last_error = None;
+        let (source, error) = match source {
+            Ok(code) => {
+                let key = (is_mono, code);
+                if let Some(pipelines) = self.colormaps.get(&key) {
+                    self.active = pipelines.clone();
+                    return;
+                }
+                match create_image_pipelines(
+                    device,
+                    &self.pipeline_layout,
+                    self.target_format,
+                    &self.image_vertex,
+                    &key.1,
+                    is_mono,
+                ) {
+                    Ok(pipelines) => {
+                        self.colormaps.put(key, pipelines.clone());
+                        self.active = pipelines;
+                        return;
+                    }
+                    Err(error) => (Some(key.1), error),
+                }
             }
-            Err(error) => {
-                let message = error.to_string();
-                eprintln!("{message}");
-                self.last_error = Some(message);
-            }
-        }
+            Err(error) => (None, error),
+        };
+        // Continue displaying the last good pipeline pair until the shader is fixed.
+        let message = format!("Failed to load colormap '{name}': {error}");
+        eprintln!("{message}");
+        self.last_error = Some(ColormapFailure {
+            source,
+            message,
+            checked_at: Instant::now(),
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -478,7 +553,7 @@ impl GpuRenderer {
     }
 
     pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+        self.last_error.as_ref().map(|failure| failure.message.as_str())
     }
 
     fn image(&self, slot: ImageSlot) -> Option<&GpuImage> {
@@ -510,7 +585,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, &image.bind_group, &[offset]);
             pass.set_pipeline(&self.background_pipeline);
             pass.draw(0..4, 0..1);
-            pass.set_pipeline(&self.image_pipeline);
+            pass.set_pipeline(&self.active.display);
             pass.draw(0..4, 0..1);
         }
     }
@@ -557,7 +632,7 @@ impl GpuRenderer {
                 multiview_mask: None,
             });
             let offset = (self.uniform_stride * 2) as u32;
-            pass.set_pipeline(&self.export_pipeline);
+            pass.set_pipeline(&self.active.export);
             pass.set_bind_group(0, &image.bind_group, &[offset]);
             pass.draw(0..4, 0..1);
         }
@@ -633,9 +708,9 @@ fn upload_image(
     })
 }
 
-fn compile_fragment_module(device: &wgpu::Device, colormap: &str, is_mono: bool) -> Result<wgpu::ShaderModule> {
-    let source = build_fragment_source(colormap, is_mono)?;
-    compile_fragment_source(device, &source)
+fn read_colormap(name: &str, is_mono: bool) -> Result<String> {
+    let path = colormap_file(if is_mono { "mono" } else { "rgb" }, name);
+    std::fs::read_to_string(&path).map_err(|error| eyre!("Failed to read colormap file '{}': {error}", path.display()))
 }
 
 fn compile_fragment_source(device: &wgpu::Device, source: &str) -> Result<wgpu::ShaderModule> {
@@ -666,13 +741,7 @@ pub(super) fn mono_colormap_preview_pipeline(
     format: wgpu::TextureFormat,
     name: &str,
 ) -> Result<wgpu::RenderPipeline> {
-    // Use the same GLSL and color helpers as the image, with a fixed 0..1 input.
-    // Exposure, gamma and normalization settings must not change the reference bar.
-    let source = build_fragment_source(name, true)?;
-    let (helpers, _) = source
-        .split_once("void main()")
-        .ok_or_else(|| eyre!("Missing image shader entry point"))?;
-    let source = format!("{helpers}\nvoid main() {{ frag_color = vec4(colormap(v_tex_coord.x), 1.0); }}");
+    let source = build_fragment_source(&read_colormap(name, true)?, FragmentPass::Preview);
     let fragment = compile_fragment_source(device, &source)?;
     let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("edolview colormap preview vertex shader"),
@@ -719,16 +788,29 @@ struct VertexOut {
     }))
 }
 
-fn build_fragment_source(colormap: &str, is_mono: bool) -> Result<String> {
-    let path = colormap_file(if is_mono { "mono" } else { "rgb" }, colormap);
-    let colormap_code = std::fs::read_to_string(&path)
-        .map_err(|error| eyre!("Failed to read colormap file '{}': {error}", path.display()))?;
-    let color_process = if is_mono {
-        "float v = color_proc(tex.r); vec3 cm = colormap(v);"
-    } else {
-        "vec3 v; v.r = color_proc(tex.r); v.g = color_proc(tex.g); v.b = color_proc(tex.b); vec3 cm = colormap(v);"
+enum FragmentPass {
+    Image { is_mono: bool },
+    Preview,
+}
+
+fn build_fragment_source(colormap_code: &str, pass: FragmentPass) -> String {
+    // Split the template before inserting user GLSL, which may itself mention "void main()".
+    let (helpers, image_main) = IMAGE_SHADER_CODE
+        .split_once("%colormap_function%")
+        .expect("image shader must contain the colormap insertion point");
+    let entry = match pass {
+        FragmentPass::Image { is_mono } => {
+            let process = if is_mono {
+                "float v = color_proc(tex.r); vec3 cm = colormap(v);"
+            } else {
+                "vec3 v; v.r = color_proc(tex.r); v.g = color_proc(tex.g); v.b = color_proc(tex.b); vec3 cm = colormap(v);"
+            };
+            image_main.replace("%color_process%", process)
+        }
+        // A fixed 0..1 ramp independent of image normalization, exposure and gamma.
+        FragmentPass::Preview => "void main() { frag_color = vec4(colormap(v_tex_coord.x), 1.0); }".to_owned(),
     };
-    let mut base = IMAGE_SHADER_CODE
+    let mut base = helpers
         .lines()
         .filter(|line| !line.trim_start().starts_with("uniform "))
         .collect::<Vec<_>>()
@@ -736,10 +818,7 @@ fn build_fragment_source(colormap: &str, is_mono: bool) -> Result<String> {
     base = base
         .replace("#version 330 core", "#version 450 core")
         .replace("out vec4 frag_color;", "layout(location = 0) out vec4 frag_color;")
-        .replace("in vec2 v_tex_coord;", "layout(location = 0) in vec2 v_tex_coord;")
-        .replace("texture2D(u_texture, v_tex_coord)", "sample_image(v_tex_coord)")
-        .replace("%colormap_function%", &colormap_code)
-        .replace("%color_process%", color_process);
+        .replace("in vec2 v_tex_coord;", "layout(location = 0) in vec2 v_tex_coord;");
 
     let declarations = r#"
 layout(set = 0, binding = 0, std140) uniform Params {
@@ -812,24 +891,42 @@ vec4 sample_image(vec2 uv) {
     return mix(top, bottom, f.y);
 }
 "#;
-    Ok(base.replacen("#version 450 core", &format!("#version 450 core\n{declarations}"), 1))
+    let prelude = base.replacen("#version 450 core", &format!("#version 450 core\n{declarations}"), 1);
+    let entry = entry.replace("texture2D(u_texture, v_tex_coord)", "sample_image(v_tex_coord)");
+    format!("{prelude}\n{colormap_code}\n{entry}")
+}
+
+fn create_image_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    vertex: &wgpu::ShaderModule,
+    code: &str,
+    is_mono: bool,
+) -> Result<ImagePipelines> {
+    let source = build_fragment_source(code, FragmentPass::Image { is_mono });
+    let fragment = compile_fragment_source(device, &source)?;
+    let display = create_image_pipeline(device, layout, format, vertex, &fragment);
+    let export = if format == wgpu::TextureFormat::Rgba8Unorm {
+        display.clone()
+    } else {
+        create_image_pipeline(device, layout, wgpu::TextureFormat::Rgba8Unorm, vertex, &fragment)
+    };
+    Ok(ImagePipelines { display, export })
 }
 
 fn create_image_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
+    vertex: &wgpu::ShaderModule,
     fragment: &wgpu::ShaderModule,
 ) -> wgpu::RenderPipeline {
-    let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("edolview image vertex shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("{PARAMS_WGSL}{COMMON_VERTEX_SHADER}"))),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("edolview image pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &vertex,
+            module: vertex,
             entry_point: Some("vs_image"),
             buffers: &[],
             compilation_options: Default::default(),
@@ -971,6 +1068,67 @@ struct BackgroundOut { @builtin(position) position: vec4<f32>, @location(0) uv: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colormap_cache_reuses_both_pipelines_and_recovers_from_edits() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut renderer = GpuRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, false).unwrap();
+        let rgb = renderer.active.clone();
+        let gray = "vec3 colormap(float v) { return vec3(v); }";
+        renderer.select_colormap(&device, "custom", true, || Ok(gray.into()));
+        let first = renderer.active.clone();
+        assert_ne!(first.display, rgb.display);
+        assert_ne!(first.export, rgb.export);
+        renderer.select_colormap(&device, "custom", true, || panic!("unchanged frame read the file"));
+        renderer.update_colormap(&device, "rgb", false);
+        assert_eq!(renderer.active.display, rgb.display);
+        assert_eq!(renderer.active.export, rgb.export);
+        renderer.select_colormap(&device, "custom", true, || Ok(gray.into()));
+        assert_eq!(renderer.active.display, first.display);
+        assert_eq!(renderer.active.export, first.export);
+
+        let broken = "invalid shader";
+        renderer.select_colormap(&device, "broken", true, || Ok(broken.into()));
+        assert!(renderer.last_error().is_some());
+        assert_eq!(renderer.active.display, first.display);
+        assert_eq!(renderer.active.export, first.export);
+        renderer.select_colormap(&device, "broken", true, || panic!("retry on the next frame"));
+        renderer.last_error.as_mut().unwrap().checked_at -= FAILED_COLORMAP_RECHECK;
+        renderer.select_colormap(&device, "broken", true, || Ok(broken.into()));
+        assert!(renderer.last_error().is_some());
+        renderer.last_error.as_mut().unwrap().checked_at -= FAILED_COLORMAP_RECHECK;
+        renderer.select_colormap(&device, "broken", true, || Ok(gray.into()));
+        assert!(renderer.last_error().is_none());
+        assert_eq!(renderer.active.display, first.display);
+
+        renderer.select_colormap(&device, "missing", true, || Err(eyre!("missing file")));
+        assert!(renderer.last_error().is_some());
+        renderer.update_colormap(&device, "rgb", false);
+        assert!(renderer.last_error().is_none());
+        assert_eq!(renderer.active.display, rgb.display);
+
+        // Force eviction without having to compile 17 different maps.
+        renderer.colormaps.resize(NonZeroUsize::new(2).unwrap());
+        renderer.select_colormap(&device, "custom", true, || {
+            Ok("vec3 colormap(float v) { return vec3(1.0-v); }".into())
+        });
+        assert!(renderer.last_error().is_none());
+        assert_ne!(renderer.active.display, first.display);
+        assert_eq!(renderer.colormaps.len(), 2);
+        assert!(!renderer.colormaps.contains(&(true, gray.into())));
+    }
+
+    #[test]
+    fn colormap_preview_preserves_custom_shader_comments() {
+        let code = "// void main() is provided by the viewer\nvec3 colormap(float v) { return vec3(v); }";
+        let source = build_fragment_source(code, FragmentPass::Preview);
+        assert!(source.contains(code));
+        naga::front::glsl::Frontend::default()
+            .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), &source)
+            .unwrap();
+    }
 
     #[test]
     fn minimaps_render_full_image_without_changing_main_view_or_export() {
@@ -1259,7 +1417,8 @@ mod tests {
                     continue;
                 }
                 let name = path.file_stem().unwrap().to_str().unwrap();
-                let source = build_fragment_source(name, is_mono).unwrap();
+                let code = read_colormap(name, is_mono).unwrap();
+                let source = build_fragment_source(&code, FragmentPass::Image { is_mono });
                 naga::front::glsl::Frontend::default()
                     .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), &source)
                     .unwrap_or_else(|errors| panic!("{}: {}", path.display(), errors.emit_to_string(&source)));
