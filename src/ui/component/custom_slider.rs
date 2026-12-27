@@ -5,7 +5,7 @@ use std::{cmp::Ordering, mem, ops::RangeInclusive};
 use eframe::egui::{PointerButton, SliderClamping, SliderOrientation};
 
 use crate::egui::{
-    emath, epaint, lerp, pos2, remap, remap_clamp,
+    emath, lerp, pos2, remap, remap_clamp,
     style::{self, HandleShape},
     vec2, Color32, DragValue, EventFilter, Key, Label, NumExt as _, Pos2, Rangef, Rect, Response, Sense, TextStyle,
     TextWrapMode, Ui, Vec2, Widget, WidgetInfo, WidgetText,
@@ -802,7 +802,6 @@ impl CustomSlider<'_> {
         if ui.is_rect_visible(response.rect) {
             let value = self.get_value();
 
-            let visuals = ui.style().interact(response);
             let widget_visuals = &ui.visuals().widgets;
             let spacing = &ui.style().spacing;
 
@@ -874,31 +873,18 @@ impl CustomSlider<'_> {
             }
 
             let radius = self.handle_radius(rect);
-
-            let handle_shape = self.handle_shape.unwrap_or_else(|| ui.style().visuals.handle_shape);
+            let handle_fill = widget_visuals.style(response).fg_stroke.color;
             match handle_shape {
                 style::HandleShape::Circle => {
-                    ui.painter().add(epaint::CircleShape {
-                        center,
-                        radius: radius + visuals.expansion,
-                        fill: visuals.bg_fill,
-                        stroke: visuals.fg_stroke,
-                    });
+                    ui.painter().circle_filled(center, radius, handle_fill);
                 }
                 style::HandleShape::Rect { aspect_ratio } => {
                     let v = match self.orientation {
                         SliderOrientation::Horizontal => Vec2::new(radius * aspect_ratio, radius),
                         SliderOrientation::Vertical => Vec2::new(radius, radius * aspect_ratio),
                     };
-                    let v = v + Vec2::splat(visuals.expansion);
                     let rect = Rect::from_center_size(center, 2.0 * v);
-                    ui.painter().rect(
-                        rect,
-                        visuals.corner_radius,
-                        visuals.bg_fill,
-                        visuals.fg_stroke,
-                        epaint::StrokeKind::Inside,
-                    );
+                    ui.painter().rect_filled(rect, corner_radius, handle_fill);
                 }
             }
         }
