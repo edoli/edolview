@@ -107,6 +107,8 @@ fn list_colormaps(rel_dir: &str) -> Vec<String> {
 }
 
 impl AppState {
+    pub const DEFAULT_COMPARISON_BLEND: f32 = 0.5;
+
     pub fn empty() -> Self {
         Self {
             path: None,
@@ -114,7 +116,7 @@ impl AppState {
             asset_primary: None,
             asset_secondary: None,
             comparison_mode: ComparisonMode::Diff,
-            comparison_blend: 0.5,
+            comparison_blend: Self::DEFAULT_COMPARISON_BLEND,
             comparison_notice: None,
             shader_params: ShaderParams::default(),
             cursor_pos: None,

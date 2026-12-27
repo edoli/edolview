@@ -25,6 +25,8 @@ pub const BACKGROUND_HIGH_CONTRAST_CHECKER: [Color32; 2] = [Color32::BLACK, Colo
 
 pub const STATISTICS_MIN_TOGGLE_FILL: Color32 = Color32::from_rgb(0, 122, 255);
 pub const STATISTICS_MAX_TOGGLE_FILL: Color32 = Color32::from_rgb(214, 48, 49);
+pub const SLIDER_POSITIVE_FILL: Color32 = Color32::from_rgb(78, 173, 228);
+pub const SLIDER_NEGATIVE_FILL: Color32 = Color32::from_rgb(255, 107, 107);
 
 pub const SELECTION_HANDLE_CLIPPED_STROKE: Color32 = Color32::from_rgb(120, 72, 0);
 pub const SELECTION_HANDLE_HOVER: Color32 = Color32::from_rgb(117, 186, 255);

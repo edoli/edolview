@@ -1,8 +1,10 @@
-use eframe::egui::{self, Color32};
+use std::ops::RangeInclusive;
+
+use eframe::egui;
 
 use crate::{
     model::ImageData,
-    res::icons::Icons,
+    res::{icons::Icons, SLIDER_NEGATIVE_FILL, SLIDER_POSITIVE_FILL},
     switch,
     ui::{
         component::{
@@ -216,17 +218,17 @@ pub(in crate::ui) fn display_controls_ui(
     );
 }
 
-pub fn display_profile_slider(
+pub fn sidebar_slider(
     ui: &mut egui::Ui,
     value: &mut f32,
-    min: f32,
-    max: f32,
-    baseline: f64,
+    range: RangeInclusive<f32>,
+    baseline: f32,
     text: &str,
+    trailing_fill: bool,
 ) -> egui::Response {
     let value_width = 56.0;
     let font_id = egui::TextStyle::Body.resolve(ui.style());
-    let label_width = ["Offset", "Exposure", "Gamma", text]
+    let label_width = ["Offset", "Exposure", "Gamma", "Blend"]
         .into_iter()
         .map(|label| {
             ui.painter()
@@ -238,19 +240,31 @@ pub fn display_profile_slider(
     // Keep the fields aligned and fit the full row inside the sidebar at any font scale.
     let reserved_width = value_width + label_width + 2.0 * ui.spacing().item_spacing.x;
     ui.spacing_mut().slider_width = (ui.available_width() - reserved_width).max(0.0);
-    cancellable_number(value, |value| {
+    let mut response = cancellable_number(value, |value| {
         ui.add(
-            CustomSlider::new(value, min..=max)
+            CustomSlider::new(value, range)
                 .value_width(value_width)
                 .text(text)
+                .leading_label_width(label_width)
                 .step_by(0.01)
                 .move_by(0.1)
                 .smart_aim(false)
                 .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 })
-                .trailing_fill(true)
-                .trailing_start(baseline)
-                .trailing_color_pos(Color32::from_hex("#4EADE4").unwrap())
-                .trailing_color_neg(Color32::from_hex("#FF6B6B").unwrap()),
+                .trailing_fill(trailing_fill)
+                .trailing_start(f64::from(baseline))
+                .trailing_color_pos(SLIDER_POSITIVE_FILL)
+                .trailing_color_neg(SLIDER_NEGATIVE_FILL),
         )
-    })
+    });
+    let before_reset = *value;
+    response.context_menu(|ui| {
+        if ui.button("Reset").clicked() {
+            *value = baseline;
+            ui.close();
+        }
+    });
+    if *value != before_reset {
+        response.mark_changed();
+    }
+    response
 }

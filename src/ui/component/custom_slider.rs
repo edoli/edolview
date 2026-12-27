@@ -99,6 +99,7 @@ pub struct CustomSlider<'a> {
     prefix: String,
     suffix: String,
     text: WidgetText,
+    leading_label_width: Option<f32>,
 
     /// Sets the minimal step of the widget value
     step: Option<f64>,
@@ -157,6 +158,7 @@ impl<'a> CustomSlider<'a> {
             prefix: Default::default(),
             suffix: Default::default(),
             text: Default::default(),
+            leading_label_width: None,
             step: None,
             move_by: None,
             drag_value_speed: None,
@@ -207,6 +209,12 @@ impl<'a> CustomSlider<'a> {
     #[inline]
     pub fn text(mut self, text: impl Into<WidgetText>) -> Self {
         self.text = text.into();
+        self
+    }
+
+    /// Place the label before the slider and reserve space to align adjacent rows.
+    pub fn leading_label_width(mut self, width: f32) -> Self {
+        self.leading_label_width = Some(width);
         self
     }
 
@@ -1022,6 +1030,13 @@ impl CustomSlider<'_> {
             self.set_value(old_value);
         }
 
+        let mut label = (!self.text.is_empty()).then(|| Label::new(self.text.clone()).wrap_mode(TextWrapMode::Extend));
+        let leading_label = self.leading_label_width.and_then(|width| {
+            let response = ui.add(label.take()?);
+            ui.add_space((width - response.rect.width()).max(0.0));
+            Some(response)
+        });
+
         let thickness = ui.text_style_height(&TextStyle::Body).at_least(ui.spacing().interact_size.y);
         let mut response = self.allocate_slider_space(ui, thickness);
         self.slider_ui(ui, &response);
@@ -1051,8 +1066,7 @@ impl CustomSlider<'_> {
             None
         };
 
-        if !self.text.is_empty() {
-            let label_response = ui.add(Label::new(self.text.clone()).wrap_mode(TextWrapMode::Extend));
+        if let Some(label_response) = leading_label.or_else(|| label.map(|label| ui.add(label))) {
             // The slider already has an accessibility label via widget info,
             // but sometimes it's useful for a screen reader to know
             // that a piece of text is a label for another widget,

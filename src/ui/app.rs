@@ -32,12 +32,11 @@ use crate::{
     },
     ui::{
         component::{
-            channel_toggle_ui, colormap_popup_contents, display_controls_ui, display_profile_slider,
-            draw_multi_line_plot,
+            channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
             egui_ext::{ComboBoxExt, ResponseExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
-            show_roi_window, CopyExport, ExportAction, HistogramPanel, MonoColormapPreviews, RoiJumpMode, SaveExport,
-            Toast, ToastUi, ToastsExt,
+            show_roi_window, sidebar_slider, CopyExport, ExportAction, HistogramPanel, MonoColormapPreviews,
+            RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
         },
         fonts::{apply_fallback_fonts, spawn_fallback_font_loader, LoadedFallbackFonts},
         ImageViewer,
@@ -2248,16 +2247,9 @@ impl eframe::App for ViewerApp {
                                 (ProfileField::Gamma, &mut shader.gamma, 0.1, 5.0, 1.0, "Gamma", "Apply gamma correction to the display."),
                             ] {
                                 let before = EditValue::Profile(field, *value);
-                                let response = display_profile_slider(ui, value, min, max, baseline, label).on_hover_text(tooltip);
+                                let response = sidebar_slider(ui, value, min..=max, baseline, label, true).on_hover_text(tooltip);
                                 let after = EditValue::Profile(field, *value);
-                                self.edit_history.observe(before, after.clone(), value_edit_active(&response));
-                                response.context_menu(|ui| {
-                                    if ui.button("Reset").clicked() {
-                                        *value = baseline as f32;
-                                        self.edit_history.record(after, EditValue::Profile(field, *value));
-                                        ui.close();
-                                    }
-                                });
+                                self.edit_history.observe(before, after, value_edit_active(&response));
                             }
 
                             let desired_size_plot = egui::vec2(ui.available_width(), 100.0);
@@ -2559,9 +2551,11 @@ impl eframe::App for ViewerApp {
                                 });
                                 comparison_changed |= comparison_mode_changed;
                                 if self.state.comparison_mode == ComparisonMode::Blend {
-                                    comparison_changed |= ui
-                                        .add(egui::Slider::new(&mut self.state.comparison_blend, 0.0..=1.0).text("Blend"))
-                                        .changed();
+                                    comparison_changed |= sidebar_slider(
+                                        ui, &mut self.state.comparison_blend, 0.0..=1.0, AppState::DEFAULT_COMPARISON_BLEND, "Blend", false,
+                                    )
+                                    .on_hover_text("Mix the primary (0) and secondary (1) images.")
+                                    .changed();
                                 }
                                 if comparison_changed {
                                     self.state.update_asset();
