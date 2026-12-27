@@ -35,8 +35,9 @@ use crate::{
             channel_toggle_ui, colormap_popup_contents, display_controls_ui, draw_multi_line_plot,
             egui_ext::{ComboBoxExt, ResponseExt, Size, UiExt},
             menu_button_with_hint, range_slider_context_menu, range_slider_tooltip, range_slider_ui, shortcut_hint,
-            show_roi_window, sidebar_section, sidebar_slider, CopyExport, ExportAction, HistogramPanel,
-            MonoColormapPreviews, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
+            show_roi_window, sidebar_divider, sidebar_section, sidebar_slider, CopyExport, ExportAction,
+            HistogramPanel, MonoColormapPreviews, RoiJumpMode, SaveExport, Toast, ToastUi, ToastsExt,
+            SIDEBAR_GROUP_GAP, SIDEBAR_TITLE_SIZE,
         },
         fonts::{apply_fallback_fonts, spawn_fallback_font_loader, LoadedFallbackFonts},
         ImageViewer,
@@ -2173,7 +2174,7 @@ impl eframe::App for ViewerApp {
                                 self.open_colormap_folder(&ctx, is_mono);
                             }
 
-                            ui.separator();
+                            ui.add_space(SIDEBAR_GROUP_GAP);
                             let per_channel = &mut self.state.shader_params.use_per_channel;
                             let before = *per_channel;
                             ui.checkbox(per_channel, "Per-channel controls");
@@ -2227,7 +2228,7 @@ impl eframe::App for ViewerApp {
                                 });
                             }
 
-                            ui.separator();
+                            ui.add_space(SIDEBAR_GROUP_GAP);
 
                             let shader = &mut self.state.shader_params;
                             for (field, value, min, max, baseline, label, tooltip) in [
@@ -2241,6 +2242,7 @@ impl eframe::App for ViewerApp {
                                 self.edit_history.observe(before, after, value_edit_active(&response));
                             }
 
+                            ui.add_space(SIDEBAR_GROUP_GAP);
                             let desired_size_plot = egui::vec2(ui.available_width(), 100.0);
                             if let Some(asset) = self.active_display_asset() {
                                 let rect = self.state.marquee_rect;
@@ -2415,6 +2417,7 @@ impl eframe::App for ViewerApp {
                             }
                         });
 
+                        sidebar_divider(ui, panel_frame);
                         let (histogram_header, _) = sidebar_section(ui, "Histogram", false, |ui| {
                             let image = self.state.asset.as_ref().map(|asset| asset.image());
                             match self.histogram_panel.show(ui, image, &mut self.show_histogram_channels, &mut self.edit_history) {
@@ -2428,6 +2431,7 @@ impl eframe::App for ViewerApp {
                         });
                         histogram_header.on_hover_text("Show the histogram of the current image.");
 
+                        sidebar_divider(ui, panel_frame);
                         let (statistics_header, statistics_open) = sidebar_section(ui, "Image statistics", false, |ui| {
                             if self.state.asset.is_none() {
                                 ui.label("No data to display.");
@@ -2514,9 +2518,9 @@ impl eframe::App for ViewerApp {
                         }
                         statistics_header.on_hover_text("Show per-channel min/max, variance and standard deviation for the selection, or the full image if no selection. NaN and infinity are excluded. Comparison metrics are also shown when comparing images.");
 
-                        ui.separator();
                         if self.state.is_comparison() {
-                            ui.heading("Comparison");
+                            sidebar_divider(ui, panel_frame);
+                            ui.label(egui::RichText::new("Comparison").size(SIDEBAR_TITLE_SIZE));
                             let previous_comparison_mode = self.state.comparison_mode;
                             let mut comparison_mode_changed = false;
                             let mut comparison_changed = false;
@@ -2554,12 +2558,12 @@ impl eframe::App for ViewerApp {
                                     }
                                 }
                             }
-                            ui.separator();
                         }
                     });
+                    sidebar_divider(ui, panel_frame);
                     self.asset_list_selection.retain(|hash| self.state.assets.contains_key(hash));
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Image List").size(15.0)).on_hover_ui(|ui| {
+                        ui.label(egui::RichText::new("Image List").size(SIDEBAR_TITLE_SIZE)).on_hover_ui(|ui| {
                             shortcut_hint(ui, "Previous asset", Some(crate::res::NAVIGATE_ASSET_PREV));
                             shortcut_hint(ui, "Next asset", Some(crate::res::NAVIGATE_ASSET_NEXT));
                         });

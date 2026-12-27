@@ -22,6 +22,7 @@ pub const WINDOW_CLOSE_HOVER: Color32 = Color32::from_rgb(196, 43, 28);
 pub const WINDOW_CLOSE_PRESSED: Color32 = Color32::from_rgb(157, 34, 22);
 pub const BACKGROUND_LIGHT_CHECKER: [Color32; 2] = [Color32::from_gray(208), Color32::from_gray(240)];
 pub const BACKGROUND_HIGH_CONTRAST_CHECKER: [Color32; 2] = [Color32::BLACK, Color32::WHITE];
+pub const SIDEBAR_DIVIDER: Color32 = Color32::from_gray(56);
 
 pub const STATISTICS_MIN_TOGGLE_FILL: Color32 = Color32::from_rgb(0, 122, 255);
 pub const STATISTICS_MAX_TOGGLE_FILL: Color32 = Color32::from_rgb(214, 48, 49);
