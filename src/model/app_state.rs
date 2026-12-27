@@ -13,7 +13,10 @@ use crate::{
     },
     settings::BackgroundStyle,
     ui::gpu::ShaderParams,
-    util::math_ext::{vec2i, Vec2i},
+    util::{
+        math_ext::{vec2i, Vec2i},
+        path_ext::list_colormaps,
+    },
 };
 
 /// Runtime titlebar integration, reported by the active window backend.
@@ -80,32 +83,6 @@ pub struct AppState {
     pub assets: IndexMap<String, SharedAsset>,
 }
 
-fn list_colormaps(rel_dir: &str) -> Vec<String> {
-    // get file names ending with .glsl in the directory; silently ignore IO errors
-    let relative = rel_dir.strip_prefix("colormap/").unwrap_or(rel_dir);
-    let roots = [
-        crate::util::path_ext::colormap_dir(),
-        crate::util::path_ext::custom_colormap_dir(),
-    ];
-    let mut files = Vec::new();
-    for root in roots {
-        if let Ok(entries) = std::fs::read_dir(root.join(relative)) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.ends_with(".glsl") {
-                        if let Some(stem) = entry.path().file_stem().and_then(|s| s.to_str()) {
-                            files.push(stem.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    files.sort();
-    files.dedup();
-    files
-}
-
 impl AppState {
     pub const DEFAULT_COMPARISON_BLEND: f32 = 0.5;
 
@@ -125,8 +102,8 @@ impl AppState {
             channel_index: -1,
             colormap_rgb: String::from("rgb"),
             colormap_mono: String::from("gray"),
-            colormap_rgb_list: list_colormaps("colormap/rgb"),
-            colormap_mono_list: list_colormaps("colormap/mono"),
+            colormap_rgb_list: list_colormaps("rgb"),
+            colormap_mono_list: list_colormaps("mono"),
             background_style: BackgroundStyle::default(),
             is_show_pixel_value: true,
             is_show_crosshair: false,

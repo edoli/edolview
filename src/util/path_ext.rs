@@ -118,7 +118,7 @@ pub fn app_config_dir() -> PathBuf {
     path
 }
 
-pub fn colormap_dir() -> PathBuf {
+fn colormap_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     if let Some(resources) = macos_bundle_resources() {
         return resources.join("colormap");
@@ -151,18 +151,72 @@ fn macos_bundle_resources() -> Option<PathBuf> {
         .then(|| contents.join("Resources"))
 }
 
-pub fn colormap_file(relative: &Path) -> PathBuf {
-    let custom = custom_colormap_dir().join(relative);
-    if custom.is_file() {
-        custom
-    } else {
-        colormap_dir().join(relative)
+/// List and load from the same roots, with user overrides first.
+fn colormap_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![custom_colormap_dir()];
+    let installed = colormap_dir();
+    if !dirs.contains(&installed) {
+        dirs.push(installed);
     }
+    // Local debug and release builds don't copy shaders next to the executable.
+    if cfg!(test) || env!("EDOLVIEW_BUILD_PROFILE") != "release-dist" {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("colormap");
+        if !dirs.contains(&project) {
+            dirs.push(project);
+        }
+    }
+    dirs
+}
+
+pub fn list_colormaps(mode: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for root in colormap_dirs() {
+        let Ok(entries) = fs::read_dir(root.join(mode)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "glsl") && path.is_file() {
+                if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub fn colormap_file(mode: &str, name: &str) -> PathBuf {
+    let relative = format!("{mode}/{name}.glsl");
+    colormap_dirs()
+        .into_iter()
+        .map(|root| root.join(&relative))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| colormap_dir().join(relative))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_colormaps_are_listed_and_resolvable() {
+        for mode in ["rgb", "mono"] {
+            let names = list_colormaps(mode);
+            assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("colormap").join(mode);
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "glsl") {
+                    let name = path.file_stem().unwrap().to_str().unwrap();
+                    assert!(names.iter().any(|listed| listed == name), "missing {mode}/{name}");
+                    assert!(colormap_file(mode, name).is_file(), "unresolved {mode}/{name}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn file_uri_decodes_escaped_path_characters() {

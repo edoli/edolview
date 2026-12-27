@@ -1,4 +1,4 @@
-use std::{borrow::Cow, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use color_eyre::eyre::{eyre, Result};
@@ -720,20 +720,7 @@ struct VertexOut {
 }
 
 fn build_fragment_source(colormap: &str, is_mono: bool) -> Result<String> {
-    let relative_path: PathBuf = if is_mono {
-        format!("colormap/mono/{colormap}.glsl")
-    } else {
-        format!("colormap/rgb/{colormap}.glsl")
-    }
-    .into();
-    let installed_path = colormap_file(relative_path.strip_prefix("colormap").unwrap_or(&relative_path));
-    let path = if installed_path.is_file() {
-        installed_path
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(relative_path)
-    };
+    let path = colormap_file(if is_mono { "mono" } else { "rgb" }, colormap);
     let colormap_code = std::fs::read_to_string(&path)
         .map_err(|error| eyre!("Failed to read colormap file '{}': {error}", path.display()))?;
     let color_process = if is_mono {
