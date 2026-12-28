@@ -7,6 +7,7 @@ mod export_action;
 mod histogram_plot;
 mod image_context_info;
 mod multi_line_plot;
+mod plot_hover;
 mod range_slider;
 mod roi_window;
 mod shortcut_tooltip;

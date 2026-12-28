@@ -53,7 +53,7 @@ pub const COLOR_LABEL_PALETTE: [Color32; 5] = [
     RGB_CHANNEL_LABEL_COLORS[2],
 ];
 
-pub const HISTOGRAM_LABEL_COLORS: [Color32; 4] = [
+pub const PLOT_LABEL_COLORS: [Color32; 4] = [
     RGB_CHANNEL_LABEL_COLORS[0],
     RGB_CHANNEL_LABEL_COLORS[1],
     RGB_CHANNEL_LABEL_COLORS[2],
@@ -66,9 +66,13 @@ pub const HISTOGRAM_RGB_ADDITIVE_COLORS: [Color32; 3] = [
     Color32::from_rgb_additive(0, 255, 0),
     Color32::from_rgb_additive(0, 0, 255),
 ];
-pub const HISTOGRAM_GRID_STROKE: eframe::egui::Stroke = eframe::egui::Stroke {
+pub const PLOT_GRID_STROKE: eframe::egui::Stroke = eframe::egui::Stroke {
     width: 1.0,
     color: Color32::from_gray(48),
+};
+pub const PLOT_CURSOR_STROKE: eframe::egui::Stroke = eframe::egui::Stroke {
+    width: 1.0,
+    color: Color32::from_gray(180),
 };
 
 pub const MULTI_LINE_PLOT_COLORS: [Color32; 8] = [
@@ -81,7 +85,6 @@ pub const MULTI_LINE_PLOT_COLORS: [Color32; 8] = [
     Color32::LIGHT_RED,
     Color32::from_rgb(200, 100, 255),
 ];
-pub const MULTI_LINE_PLOT_GRID_STROKE: Color32 = Color32::from_gray(36);
 
 pub const PIXEL_VALUE_CHANNEL_COLORS: [Color32; 4] = [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::GRAY];
 
@@ -95,5 +98,5 @@ pub fn selection_handle_clipped_fill() -> Color32 {
 }
 
 pub fn histogram_bar_colors() -> [Color32; 4] {
-    HISTOGRAM_LABEL_COLORS.map(|color| Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 150))
+    PLOT_LABEL_COLORS.map(|color| Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 150))
 }

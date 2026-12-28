@@ -1,11 +1,8 @@
-use std::sync::Arc;
-
 use eframe::egui::epaint::Shape;
-use eframe::egui::Galley;
-use eframe::egui::{Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, TextStyle, Ui, Vec2};
+use eframe::egui::{Color32, Layout, Pos2, Sense, Stroke, Ui, Vec2};
 
-use super::{CopyExport, ExportAction, SaveExport};
-use crate::res::{MULTI_LINE_PLOT_COLORS, MULTI_LINE_PLOT_GRID_STROKE};
+use super::{plot_hover::draw_plot_hover, CopyExport, ExportAction, SaveExport};
+use crate::res::{MULTI_LINE_PLOT_COLORS, PLOT_GRID_STROKE, PLOT_LABEL_COLORS};
 use crate::util::series::{build_indexed_csv, channel_label, SeriesRef};
 #[cfg(debug_assertions)]
 use crate::util::timer::ScopedTimer;
@@ -166,7 +163,7 @@ pub fn draw_multi_line_plot(
 
     // Draw background grid
     {
-        let stroke = Stroke::new(1.0, MULTI_LINE_PLOT_GRID_STROKE);
+        let stroke = PLOT_GRID_STROKE;
 
         let num_row = (rect.height() / 32.0).ceil() as usize;
         let num_col = (rect.width() / 32.0).ceil() as usize;
@@ -231,18 +228,6 @@ pub fn draw_multi_line_plot(
             // Map snapped downsample index back to approximate original center index for display
             let approx_orig_idx = (ds_idx.saturating_mul(step) + step / 2).min(orig_len.saturating_sub(1));
 
-            // Draw a dashed vertical line at the cursor x
-            let x = rect.left() + (ds_idx as f32 / (ds_len.saturating_sub(1) as f32)) * rect.width();
-            let dash_len = 6.0f32;
-            let gap_len = 4.0f32;
-            let mut y0 = rect.top();
-            let stroke = Stroke::new(1.0, Color32::from_gray(180));
-            while y0 < rect.bottom() {
-                let y1 = (y0 + dash_len).min(rect.bottom());
-                painter.line_segment([Pos2 { x, y: y0 }, Pos2 { x, y: y1 }], stroke);
-                y0 += dash_len + gap_len;
-            }
-
             // Prepare tooltip lines: first x, then each visible series value
             let mut lines: Vec<(String, Color32)> = Vec::new();
             let absolute_idx = position_offset + approx_orig_idx as i32;
@@ -255,7 +240,7 @@ pub fn draw_multi_line_plot(
                 if !mask.get(i).copied().unwrap_or(false) {
                     continue;
                 }
-                let color = colors[i % colors.len()];
+                let color = PLOT_LABEL_COLORS[i % PLOT_LABEL_COLORS.len()];
                 if let Some(ys) = opt.as_ref() {
                     let val = ys.get(ds_idx).copied().unwrap_or(f64::NAN) * alpha_scale;
                     lines.push((format!("{}: {:.4}", channel_label(i, total_channels), val), color));
@@ -278,123 +263,7 @@ pub fn draw_multi_line_plot(
         let lines = &hover_state.lines;
 
         let x = rect.left() + (ds_idx as f32 / (ds_len.saturating_sub(1) as f32)) * rect.width();
-        let dash_len = 6.0f32;
-        let gap_len = 4.0f32;
-        let mut y0 = rect.top();
-        let stroke = Stroke::new(1.0, Color32::from_gray(180));
-        while y0 < rect.bottom() {
-            let y1 = (y0 + dash_len).min(rect.bottom());
-            painter.line_segment([Pos2 { x, y: y0 }, Pos2 { x, y: y1 }], stroke);
-            y0 += dash_len + gap_len;
-        }
-
-        // Determine tooltip size and precompute galleys (avoid painting inside fonts lock)
-        let font_id = TextStyle::Monospace.resolve(ui.style());
-        let padding = Vec2::new(8.0, 6.0);
-        let mut galleys: Vec<(Arc<Galley>, Color32)> = Vec::with_capacity(lines.len());
-        let (max_w, total_h) = ui.fonts_mut(|fonts| {
-            let mut max_w = 0.0f32;
-            let mut total_h = 0.0f32;
-            for (text, color) in lines {
-                let galley = fonts.layout_no_wrap(text.clone(), font_id.clone(), *color);
-                let sz = galley.size();
-                max_w = max_w.max(sz.x);
-                total_h += sz.y;
-                galleys.push((galley, *color));
-            }
-            (max_w, total_h)
-        });
-        let tooltip_size = Vec2::new(max_w + padding.x * 2.0, total_h + padding.y * 2.0);
-
-        let anchor_pos = if context_menu_open {
-            Pos2 { x, y: rect.center().y }
-        } else {
-            response.hover_pos().unwrap_or(Pos2 { x, y: rect.center().y })
-        };
-        let mut tip_pos = Pos2 {
-            x: (anchor_pos.x + 12.0).min(rect.right() - tooltip_size.x),
-            y: (anchor_pos.y + 12.0).min(rect.bottom() - tooltip_size.y),
-        };
-        if tip_pos.x < rect.left() {
-            tip_pos.x = rect.left();
-        }
-        if tip_pos.y < rect.top() {
-            tip_pos.y = rect.top();
-        }
-
-        let tip_rect = Rect::from_min_size(tip_pos, tooltip_size);
-
-        painter.add(Shape::rect_filled(
-            tip_rect,
-            CornerRadius::same(4),
-            Color32::from_black_alpha(180),
-        ));
-        let border = Stroke::new(1.0, Color32::from_gray(80));
-        painter.line_segment(
-            [
-                Pos2 {
-                    x: tip_rect.left(),
-                    y: tip_rect.top(),
-                },
-                Pos2 {
-                    x: tip_rect.right(),
-                    y: tip_rect.top(),
-                },
-            ],
-            border,
-        );
-        painter.line_segment(
-            [
-                Pos2 {
-                    x: tip_rect.right(),
-                    y: tip_rect.top(),
-                },
-                Pos2 {
-                    x: tip_rect.right(),
-                    y: tip_rect.bottom(),
-                },
-            ],
-            border,
-        );
-        painter.line_segment(
-            [
-                Pos2 {
-                    x: tip_rect.right(),
-                    y: tip_rect.bottom(),
-                },
-                Pos2 {
-                    x: tip_rect.left(),
-                    y: tip_rect.bottom(),
-                },
-            ],
-            border,
-        );
-        painter.line_segment(
-            [
-                Pos2 {
-                    x: tip_rect.left(),
-                    y: tip_rect.bottom(),
-                },
-                Pos2 {
-                    x: tip_rect.left(),
-                    y: tip_rect.top(),
-                },
-            ],
-            border,
-        );
-
-        let mut cursor = Pos2 {
-            x: tip_rect.left() + padding.x,
-            y: tip_rect.top() + padding.y,
-        };
-        for (galley, color) in galleys.into_iter() {
-            let line_h = galley.size().y;
-            painter.galley(cursor, galley, color);
-            cursor.y += line_h;
-        }
-    }
-
-    if let Some(hover_state) = hover_state.as_ref() {
+        draw_plot_hover(&painter, rect, x, &response, lines, |_| {});
         ui.ctx().data_mut(|data| data.insert_temp(hover_state_id, hover_state.clone()));
     }
 

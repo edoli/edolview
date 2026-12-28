@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
 use eframe::egui::epaint::Mesh;
-use eframe::egui::{self, pos2, Color32, Pos2, Rect, Sense, Stroke, TextStyle, Vec2};
+use eframe::egui::{self, pos2, Color32, Rect, Sense, TextStyle, Vec2};
 
-use super::{channel_toggle_ui, CopyExport, ExportAction, SaveExport};
+use super::{channel_toggle_ui, plot_hover::draw_plot_hover, CopyExport, ExportAction, SaveExport};
 use crate::model::{Histogram, HistogramRange, HistogramWorker, Image, ImageData, PixelType, HISTOGRAM_BINS};
 use crate::res::{
-    histogram_bar_colors, HISTOGRAM_GRID_STROKE, HISTOGRAM_LABEL_COLORS, HISTOGRAM_RGB_ADDITIVE_COLORS,
-    NOTICE_WARNING_TEXT,
+    histogram_bar_colors, HISTOGRAM_RGB_ADDITIVE_COLORS, NOTICE_WARNING_TEXT, PLOT_GRID_STROKE, PLOT_LABEL_COLORS,
 };
 use crate::ui::edit_history::{value_edit_active, EditHistory, EditValue};
 use crate::ui::field_input::cancellable_number;
@@ -362,7 +361,7 @@ fn draw_histogram(
     let rect = Rect::from_min_max(outer_rect.min + Vec2::new(0.0, 4.0), outer_rect.max - Vec2::new(0.0, 12.0));
     for fraction in [0.0, 0.5, 1.0] {
         let y = rect.bottom() - fraction * rect.height();
-        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], HISTOGRAM_GRID_STROKE);
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], PLOT_GRID_STROKE);
     }
     let histogram = match plot {
         Ok(histogram) => histogram,
@@ -403,7 +402,7 @@ fn draw_histogram(
     if rgb {
         bar_colors[..3].copy_from_slice(&HISTOGRAM_RGB_ADDITIVE_COLORS);
     }
-    let label_colors = HISTOGRAM_LABEL_COLORS;
+    let label_colors = PLOT_LABEL_COLORS;
 
     for (fraction, align) in [
         (0.0, egui::Align2::LEFT_TOP),
@@ -488,28 +487,9 @@ fn draw_histogram(
         let lines = &hover_state.lines;
         let x = rect.left() + (bin_idx as f32 + 0.5) * bin_width;
 
-        let dash_len = 6.0f32;
-        let gap_len = 4.0f32;
-        let mut y0 = rect.top();
-        let stroke = Stroke::new(1.0, Color32::from_gray(180));
-        while y0 < rect.bottom() {
-            let y1 = (y0 + dash_len).min(rect.bottom());
-            painter.line_segment([Pos2 { x, y: y0 }, Pos2 { x, y: y1 }], stroke);
-            y0 += dash_len + gap_len;
-        }
-
-        if !context_menu_open {
-            // Plot readouts follow the pointer immediately instead of waiting
-            // for the normal tooltip delay or for the pointer to stop moving.
-            egui::Tooltip::for_widget(&response).at_pointer().gap(12.0).show(|ui| {
-                ui.set_max_width(300.0);
-                for (text, color) in lines {
-                    ui.label(egui::RichText::new(text).monospace().color(*color));
-                }
-                ui.small(format!("% of all {} pixels per channel", histogram.pixels));
-            });
-        }
-
+        draw_plot_hover(&painter, rect, x, &response, lines, |ui| {
+            ui.small(format!("% of all {} pixels per channel", histogram.pixels));
+        });
         ui.ctx().data_mut(|data| data.insert_temp(hover_state_id, hover_state.clone()));
     }
 
@@ -550,6 +530,7 @@ fn draw_histogram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::Pos2;
 
     #[test]
     fn histogram_mesh_cache_reuses_buffers_and_preserves_rendered_geometry() {
