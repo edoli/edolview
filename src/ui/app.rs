@@ -2212,8 +2212,11 @@ impl eframe::App for ViewerApp {
                                 let after = EditValue::Profile(field, *value);
                                 self.edit_history.observe(before, after, value_edit_active(&response));
                             }
+                        });
+                        view_header.on_hover_text("Adjust how the image is displayed.");
 
-                            ui.add_space(SIDEBAR_GROUP_GAP);
+                        sidebar_divider(ui, panel_frame);
+                        let (profile_header, _) = sidebar_section(ui, "Selection profile", true, |ui| {
                             let desired_size_plot = egui::vec2(ui.available_width(), 100.0);
                             if let Some(asset) = self.active_display_asset() {
                                 let rect = self.state.marquee_rect;
@@ -2387,8 +2390,7 @@ impl eframe::App for ViewerApp {
                                 );
                             }
                         });
-
-                        view_header.on_hover_text("Adjust how the image is displayed.");
+                        profile_header.on_hover_text("Plot the mean pixel value of each row or column in the selection.");
 
                         sidebar_divider(ui, panel_frame);
                         let (histogram_header, _) = sidebar_section(ui, "Histogram", false, |ui| {
