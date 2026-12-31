@@ -210,6 +210,7 @@ pub struct ViewerApp {
     last_path: Option<PathBuf>,
     image_loader: ImageLoader,
     pending_navigation_path: Option<PathBuf>,
+    first_frame_surface: Option<egui_wgpu::SurfaceConfig>,
     status_bar: StatusBar,
     keyboard_focused_before_input: bool,
     edit_history: EditHistory,
@@ -301,7 +302,11 @@ impl ViewerApp {
             .has_selection()
     }
 
-    pub fn new(app_settings: crate::settings::AppSettings, image_loader: ImageLoader) -> Self {
+    pub fn new(
+        app_settings: crate::settings::AppSettings,
+        image_loader: ImageLoader,
+        first_frame_surface: Option<egui_wgpu::SurfaceConfig>,
+    ) -> Self {
         let mut state = AppState::empty();
         let marquee_rect = state.marquee_rect;
         let persisted_ui_state = app_settings.ui_state.clone();
@@ -355,6 +360,7 @@ impl ViewerApp {
             last_path: None,
             image_loader,
             pending_navigation_path: None,
+            first_frame_surface,
 
             status_bar: StatusBar::new(marquee_rect),
             keyboard_focused_before_input: false,
@@ -1947,7 +1953,11 @@ impl eframe::App for ViewerApp {
         super::field_input::filter_field_input(raw_input);
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // eframe applies this after the app update, before acquiring the first frame.
+        if let Some(surface) = self.first_frame_surface.take() {
+            frame.set_wgpu_surface_config(surface);
+        }
         self.run_logic(ctx);
     }
 

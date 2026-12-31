@@ -259,6 +259,15 @@ fn run() -> Result<()> {
     }
     configure_wgpu(&mut native_options);
 
+    // On Windows, creating the first Vulkan swapchain with vsync can cost
+    // hundreds of milliseconds. Use a portable automatic mode for the hidden
+    // window and restore the requested config before presenting any frames.
+    let first_frame_surface = cfg!(target_os = "windows").then(|| {
+        let surface = native_options.wgpu_options.surface;
+        native_options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+        surface
+    });
+
     if let Err(e) = eframe::run_native(
         "edolview",
         native_options,
@@ -275,7 +284,7 @@ fn run() -> Result<()> {
                         );
                     });
                 }
-                let app = ViewerApp::new(settings, image_loader);
+                let app = ViewerApp::new(settings, image_loader, first_frame_surface);
                 #[cfg(target_os = "windows")]
                 let app = app.with_window_chrome(cc);
                 app
