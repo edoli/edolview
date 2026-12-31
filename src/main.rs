@@ -218,6 +218,9 @@ fn run() -> Result<()> {
         std::env::remove_var("WAYLAND_DISPLAY");
     }
 
+    // Only decode locally after the existing-window handoff has been ruled out.
+    let image_loader = ui::ImageLoader::preload(args.images);
+
     let icon = match image::load_from_memory(ICON_DATA) {
         Ok(icon) => {
             let icon = icon.into_rgba8();
@@ -259,10 +262,24 @@ fn run() -> Result<()> {
     if let Err(e) = eframe::run_native(
         "edolview",
         native_options,
-        Box::new(|_cc| {
-            let app = ViewerApp::new().with_paths(args.images);
-            #[cfg(target_os = "windows")]
-            let app = app.with_window_chrome(_cc);
+        Box::new(|cc| {
+            // Prepare compute pipelines alongside app setup. The scope finishes
+            // before the first frame can use a preloaded image.
+            let app = std::thread::scope(|scope| {
+                if let Some(render_state) = &cc.wgpu_render_state {
+                    scope.spawn(move || {
+                        crate::model::install_gpu_compute(
+                            &render_state.device,
+                            &render_state.queue,
+                            render_state.adapter.get_info().backend,
+                        );
+                    });
+                }
+                let app = ViewerApp::new(settings, image_loader);
+                #[cfg(target_os = "windows")]
+                let app = app.with_window_chrome(cc);
+                app
+            });
             Ok(Box::new(app))
         }),
     ) {

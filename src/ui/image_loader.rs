@@ -1,4 +1,9 @@
-use std::{collections::HashSet, path::PathBuf, sync::mpsc, thread};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{mpsc, Arc, OnceLock},
+    thread,
+};
 
 use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat};
 use color_eyre::eyre::{eyre, Report, Result, WrapErr};
@@ -37,13 +42,23 @@ pub(super) enum ImageLoadResult {
 
 /// All image I/O runs on a sequential worker; only completed results reach the UI.
 #[derive(Default)]
-pub(super) struct ImageLoader {
+pub(crate) struct ImageLoader {
     pending: Vec<PendingRequest>,
     rx: Option<mpsc::Receiver<ImageLoadResult>>,
+    repaint_ctx: Arc<OnceLock<egui::Context>>,
 }
 
 impl ImageLoader {
-    pub fn enqueue(&mut self, request: ImageLoadRequest) {
+    pub(crate) fn preload(paths: Vec<PathBuf>) -> Self {
+        let mut loader = Self::default();
+        if !paths.is_empty() {
+            loader.enqueue(ImageLoadRequest::Files(paths));
+            loader.spawn_worker(HashSet::new());
+        }
+        loader
+    }
+
+    pub(super) fn enqueue(&mut self, request: ImageLoadRequest) {
         let request = match request {
             ImageLoadRequest::Files(paths) => PendingRequest::Files(paths),
             ImageLoadRequest::Clipboard => {
@@ -64,18 +79,30 @@ impl ImageLoader {
     }
 
     pub fn start(&mut self, ctx: &egui::Context, cached_files: impl Iterator<Item = String>) {
+        // Attach before polling. Earlier results are already queued for this
+        // frame, and later results can now wake it even if the UI goes idle.
+        self.repaint_ctx.get_or_init(|| ctx.clone());
         if self.rx.is_some() || self.pending.is_empty() {
             return;
         }
-        let mut cached_files: HashSet<_> = cached_files.collect();
+        self.spawn_worker(cached_files.collect());
+    }
+
+    fn spawn_worker(&mut self, mut cached_files: HashSet<String>) {
         let requests = std::mem::take(&mut self.pending);
-        let (tx, rx) = mpsc::channel();
+        // Bound decoded images waiting for the first frame during GPU startup.
+        let (tx, rx) = mpsc::sync_channel(1);
         self.rx = Some(rx);
-        let ctx = ctx.clone();
+        let repaint_ctx = Arc::clone(&self.repaint_ctx);
         thread::spawn(move || {
+            let repaint = || {
+                if let Some(ctx) = repaint_ctx.get() {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            };
             let mut emit = |result| {
                 let sent = tx.send(result).is_ok();
-                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                repaint();
                 sent
             };
             for request in requests {
@@ -101,11 +128,11 @@ impl ImageLoader {
             }
             // Wake the UI when the receiver disconnects, even after an empty batch.
             drop(tx);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            repaint();
         });
     }
 
-    pub fn poll(&mut self) -> Option<ImageLoadResult> {
+    pub(super) fn poll(&mut self) -> Option<ImageLoadResult> {
         match self.rx.as_ref()?.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -197,6 +224,19 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn startup_batch_can_finish_before_the_first_frame() {
+        assert!(!ImageLoader::preload(Vec::new()).is_loading());
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icons/icon.png");
+        let mut loader = ImageLoader::preload(vec![path.clone(), path.clone()]);
+        let results = drain_batch(&mut loader);
+        assert!(matches!(&results[..], [
+            ImageLoadResult::FileLoaded { path: loaded, .. },
+            ImageLoadResult::FileReused { path: reused, .. },
+        ] if loaded == &path && reused == &path));
+        assert!(!loader.is_loading());
+    }
 
     #[test]
     fn worker_preserves_order_recovers_from_errors_and_reuses_cached_files() {

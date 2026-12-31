@@ -2,6 +2,15 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Reuse the file type returned by directory enumeration, following symlinks
+/// (including broken links) with the same semantics as `Path::is_file`.
+pub(crate) fn entry_is_file(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if !kind.is_symlink() => kind.is_file(),
+        _ => entry.path().is_file(),
+    }
+}
+
 /// Read a copied absolute path or file URI without treating ordinary text as a file.
 pub fn clipboard_text_to_path(text: &str) -> Option<PathBuf> {
     let text = text.trim();
@@ -176,7 +185,7 @@ pub fn list_colormaps(mode: &str) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "glsl") && path.is_file() {
+            if path.extension().is_some_and(|ext| ext == "glsl") && entry_is_file(&entry) {
                 if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
                     names.push(name.to_owned());
                 }

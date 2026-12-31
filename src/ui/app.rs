@@ -301,13 +301,9 @@ impl ViewerApp {
             .has_selection()
     }
 
-    pub fn new() -> Self {
+    pub fn new(app_settings: crate::settings::AppSettings, image_loader: ImageLoader) -> Self {
         let mut state = AppState::empty();
         let marquee_rect = state.marquee_rect;
-        let app_settings = crate::settings::AppSettings::load().unwrap_or_else(|err| {
-            eprintln!("Failed to load settings: {err}");
-            crate::settings::AppSettings::default()
-        });
         let persisted_ui_state = app_settings.ui_state.clone();
         crate::model::MEAN_PROCESSOR.set_precompute_enabled(app_settings.integral_table_precompute);
         state.background_style = persisted_ui_state.background_style;
@@ -357,7 +353,7 @@ impl ViewerApp {
             asset_list_selection: AssetListSelection::default(),
 
             last_path: None,
-            image_loader: ImageLoader::default(),
+            image_loader,
             pending_navigation_path: None,
 
             status_bar: StatusBar::new(marquee_rect),
@@ -439,14 +435,6 @@ impl ViewerApp {
                 eprintln!("{error}");
                 self.toasts.add_error(error.to_string());
             }
-        }
-        self
-    }
-
-    #[inline]
-    pub fn with_paths(mut self, paths: Vec<PathBuf>) -> Self {
-        if !paths.is_empty() {
-            self.image_loader.enqueue(ImageLoadRequest::Files(paths));
         }
         self
     }
@@ -1968,14 +1956,6 @@ impl eframe::App for ViewerApp {
         let _timer = ScopedTimer::new("ui.app.ui");
 
         let ctx = ui.ctx().clone();
-
-        if let Some(render_state) = frame.wgpu_render_state() {
-            crate::model::install_gpu_compute(
-                &render_state.device,
-                &render_state.queue,
-                render_state.adapter.get_info().backend,
-            );
-        }
 
         if self.close_for_update {
             return;

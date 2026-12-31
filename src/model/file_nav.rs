@@ -87,7 +87,7 @@ impl FileNav {
         if let Ok(entries) = std::fs::read_dir(&dir_abs) {
             for ent in entries.flatten() {
                 let p = ent.path();
-                if p.is_file() && Self::is_supported_image(&p) {
+                if Self::is_supported_image(&p) && crate::util::path_ext::entry_is_file(&ent) {
                     files.push(p);
                 }
             }
@@ -99,7 +99,16 @@ impl FileNav {
         self.staged_set = None;
     }
 
-    pub fn select_index_for_path(&mut self, path: &PathBuf) {
+    pub fn select_index_for_path(&mut self, path: &Path) {
+        // The watcher checks this every frame. Entries all belong to one
+        // directory, so the filename also handles relative input paths.
+        if self
+            .current_file_index
+            .and_then(|i| self.files_in_dir.get(i))
+            .is_some_and(|current| current.file_name() == path.file_name())
+        {
+            return;
+        }
         let idx = self.files_in_dir.iter().position(|p| p == path).or_else(|| {
             let fname = path.file_name();
             self.files_in_dir.iter().position(|p| p.file_name() == fname)
@@ -164,18 +173,15 @@ impl FileNav {
         let Some(dir) = &self.dir_path else {
             return;
         };
-        let dir = dir.clone();
-
-        if self.staged_set.is_none() {
-            self.staged_set = Some(self.files_in_dir.iter().cloned().collect());
-        }
-        let set = self.staged_set.as_mut().unwrap();
         let mut changed = false;
 
         for res in rx.try_iter() {
             let Ok(event) = res else {
                 continue;
             };
+            let set = self
+                .staged_set
+                .get_or_insert_with(|| self.files_in_dir.iter().cloned().collect());
             let mut handled = false;
             match event.kind {
                 EventKind::Create(CreateKind::File) | EventKind::Create(CreateKind::Any) => {
@@ -261,6 +267,39 @@ impl FileNav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_filters_directories_and_tracks_selection_after_a_watcher_update() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("nav-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("folder.png")).unwrap();
+        std::fs::write(dir.join("notes.txt"), []).unwrap();
+        std::fs::write(dir.join("B.JPG"), []).unwrap();
+        std::fs::write(dir.join("c.png"), []).unwrap();
+        let mut nav = FileNav::new();
+        nav.refresh_dir_listing_for(dir.clone());
+        let root = nav.dir_path.clone().unwrap();
+        assert_eq!(nav.files_in_dir, [root.join("B.JPG"), root.join("c.png")]);
+        nav.select_index_for_path(Path::new("c.png"));
+        assert_eq!(nav.current_file_index, Some(1));
+
+        let (tx, rx) = mpsc::channel();
+        nav.dir_event_rx = Some(rx);
+        nav.event_debounce = Duration::ZERO;
+        nav.process_watcher_events();
+        assert!(nav.staged_set.is_none());
+        tx.send(Ok(
+            notify::Event::new(EventKind::Create(CreateKind::File)).add_path(root.join("a.png"))
+        ))
+        .unwrap();
+        nav.process_watcher_events();
+        nav.select_index_for_path(Path::new("c.png"));
+        assert_eq!(nav.current_file_index, Some(2));
+        assert_eq!(nav.navigate_next(), Some(root.join("a.png")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn raw_navigation_uses_the_shared_supported_format_list() {

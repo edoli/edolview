@@ -446,9 +446,8 @@ impl AppState {
     pub fn process_watcher_events(&mut self) {
         self.file_nav.process_watcher_events();
         // Keep current index in sync when list commits
-        if let Some(cur_path) = self.path.clone() {
-            // Ensures index stays aligned if list changed.
-            self.file_nav.select_index_for_path(&cur_path);
+        if let Some(cur_path) = &self.path {
+            self.file_nav.select_index_for_path(cur_path);
         }
     }
 }

@@ -21,4 +21,5 @@ mod toolbar;
 mod window_chrome;
 
 pub use app::ViewerApp;
+pub(crate) use image_loader::ImageLoader;
 pub use image_viewer::ImageViewer;
