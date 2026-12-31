@@ -4,7 +4,8 @@ pub(super) fn apply(ctx: &egui::Context) {
     ctx.global_style_mut(|style| {
         style.visuals = Visuals::dark();
 
-        // Preserve egui 0.35's compact spacing and corner radii while using 0.37's widgets.
+        // Keep the compact layout independent of egui's default spacing and corner radii.
+        style.spacing.item_spacing.y = 3.0;
         style.spacing.button_padding = vec2(4.0, 1.0);
         style.spacing.interact_size = vec2(40.0, 18.0);
         let widgets = &mut style.visuals.widgets;

@@ -4,7 +4,7 @@ pub fn load_svg_icon_texture(ctx: &egui::Context, name: impl Into<String>, svg_b
     let options = resvg::usvg::Options::default();
     let image = load_svg_bytes(svg_bytes, &options).expect("Failed to load SVG icon");
 
-    let size = image.size;
+    let size = image.resolution();
     assert!(
         size[0] <= 24 && size[1] <= 24,
         "SVG icon size should be at most 24x24, got {}x{}",
@@ -20,7 +20,7 @@ pub trait IconExt {
 
 impl IconExt for egui::TextureHandle {
     fn to_icon<'c>(&self) -> egui::Image<'c> {
-        let size = self.size_vec2();
+        let size = self.resolution_vec2();
 
         // svg size is 24x24, but we want to fit it into 16x16 (default icon size)
         egui::Image::from(self).fit_to_exact_size(size / 1.5)

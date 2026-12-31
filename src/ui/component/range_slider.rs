@@ -15,7 +15,7 @@ pub fn range_slider_ui<'a, Num: Numeric>(
     step: f64,
     configure: impl FnOnce(egui::RangeSlider<'a>) -> egui::RangeSlider<'a>,
 ) -> egui::Response {
-    // egui 0.37's RangeSlider writes values for any pointer button.
+    // egui's RangeSlider writes values for any pointer button.
     // Include the release frame so opening a context menu cannot move a handle.
     // With no pointer gesture, keyboard and accessibility edits still work.
     let allow_update = ui.input(|i| {
@@ -72,7 +72,7 @@ fn range_slider_scroll<Num: Numeric>(
     if delta == 0.0 || !delta.is_finite() {
         return;
     }
-    // egui 0.37 exposes each native handle's response under these child ids.
+    // egui exposes each native handle's response under these child ids.
     // Use their actual positions so logarithmic and vertical sliders work too.
     let (Some(pointer), Some(low_handle), Some(high_handle)) = (
         response.hover_pos(),
