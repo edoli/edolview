@@ -52,7 +52,7 @@ fn percentile(values: &mut [f64], percent: f64) -> f64 {
 fn plot_y_bounds(series: &[Option<Vec<f64>>], percentiles: [f64; 2]) -> (f64, f64) {
     let (mut y_min, mut y_max) = (f64::INFINITY, f64::NEG_INFINITY);
     if percentiles == [0.0, 100.0] {
-        // Keep the original autoscale exactly, including its non-finite fallback.
+        // Use the visible extrema directly for the full range.
         for &value in series.iter().flatten().flatten() {
             y_min = y_min.min(value);
             y_max = y_max.max(value);
@@ -73,7 +73,8 @@ fn plot_y_bounds(series: &[Option<Vec<f64>>], percentiles: [f64; 2]) -> (f64, f6
     if (y_max - y_min).abs() < f64::EPSILON {
         y_max += 1.0;
     }
-    let padding = 0.02 * (y_max - y_min);
+    // Leave about 5 points above and below the data in the 100-point plot.
+    let padding = 0.06 * (y_max - y_min);
     (y_min - padding, y_max + padding)
 }
 
@@ -323,34 +324,34 @@ mod percentile_tests {
     }
 
     #[test]
-    fn full_range_preserves_original_minmax_and_padding() {
+    fn full_range_pads_both_extrema_by_six_percent() {
         let data = [Some(vec![100.0, 0.0, 10.0, 20.0]), None];
-        assert_bounds(plot_y_bounds(&data, [0.0, 100.0]), (-2.0, 102.0));
+        assert_bounds(plot_y_bounds(&data, [0.0, 100.0]), (-6.0, 106.0));
     }
 
     #[test]
     fn upper_handle_at_fifty_percent_uses_median() {
         let data = [Some(vec![100.0, 0.0]), None, Some(vec![10.0, 20.0])];
-        assert_bounds(plot_y_bounds(&data, [0.0, 50.0]), (-0.3, 15.3));
+        assert_bounds(plot_y_bounds(&data, [0.0, 50.0]), (-0.9, 15.9));
     }
 
     #[test]
     fn both_handles_interpolate_percentiles_across_visible_channels() {
         let data = [Some(vec![100.0, 0.0]), None, Some(vec![10.0, 20.0])];
-        assert_bounds(plot_y_bounds(&data, [25.0, 75.0]), (6.85, 40.65));
+        assert_bounds(plot_y_bounds(&data, [25.0, 75.0]), (5.55, 41.95));
     }
 
     #[test]
     fn trimmed_range_ignores_nonfinite_samples_and_handles_empty_data() {
         let data = [Some(vec![f64::NAN, f64::NEG_INFINITY, 0.0, 10.0, f64::INFINITY])];
-        assert_bounds(plot_y_bounds(&data, [10.0, 90.0]), (0.84, 9.16));
-        assert_bounds(plot_y_bounds(&data, [0.0, 100.0]), (-0.02, 1.02));
-        assert_bounds(plot_y_bounds(&[None, Some(vec![])], [10.0, 90.0]), (-0.02, 1.02));
+        assert_bounds(plot_y_bounds(&data, [10.0, 90.0]), (0.52, 9.48));
+        assert_bounds(plot_y_bounds(&data, [0.0, 100.0]), (-0.06, 1.06));
+        assert_bounds(plot_y_bounds(&[None, Some(vec![])], [10.0, 90.0]), (-0.06, 1.06));
     }
 
     #[test]
     fn coincident_handles_and_constant_data_keep_a_nonzero_scale() {
-        assert_bounds(plot_y_bounds(&[Some(vec![5.0, 5.0])], [50.0, 50.0]), (4.98, 6.02));
-        assert_bounds(plot_y_bounds(&[Some(vec![5.0])], [0.0, 100.0]), (4.98, 6.02));
+        assert_bounds(plot_y_bounds(&[Some(vec![5.0, 5.0])], [50.0, 50.0]), (4.94, 6.06));
+        assert_bounds(plot_y_bounds(&[Some(vec![5.0])], [0.0, 100.0]), (4.94, 6.06));
     }
 }
